@@ -1,0 +1,44 @@
+name: clip-atlas CI
+
+on:
+  push:
+    branches: ["main", "dev", "nightly/*"]
+  pull_request:
+    branches: ["main", "dev"]
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install system media tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[web,dev]"
+          playwright install chromium --with-deps
+
+      - name: Run mechanical guard (auto-select dev vs ci-nightly)
+        shell: bash
+        run: |
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          if [[ "${BRANCH}" == nightly/* ]]; then
+            echo "[CI] Nightly branch detected (${BRANCH}) -> enforcing full nightly red/yellow/anti-cheat gates"
+            python scripts/guard.py --mode ci-nightly --verify-proof docs/NIGHTLY_REPORT.md
+          else
+            echo "[CI] Standard branch (${BRANCH}) -> enforcing dev gates"
+            python scripts/guard.py --mode dev
+          fi
