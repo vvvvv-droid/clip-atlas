@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import ast
+import importlib.util
+import sys
+import tempfile
+from pathlib import Path
+from types import ModuleType
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC_DIR = ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+
+def _load_guard_module() -> ModuleType:
+    guard_path = ROOT / "scripts" / "guard.py"
+    spec = importlib.util.spec_from_file_location("clip_atlas_guard_v3", guard_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Failed to load scripts/guard.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+guard = _load_guard_module()
+
+
+def test_dynamic_cross_layer_import_blocked() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        src_root = Path(tmp)
+        target = src_root / "analyze" / "bad.py"
+        target.parent.mkdir(parents=True)
+        target.write_text(
+            'import importlib\nm = importlib.import_module("clip_atlas.ingest.subtitles")\n',
+            encoding="utf-8",
+        )
+        errors = guard.check_py_source_file(target, src_root)
+        assert any("Cross-layer import forbidden" in e for e in errors)
+
+
+def test_dunder_import_cross_layer_blocked() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        src_root = Path(tmp)
+        target = src_root / "render" / "bad.py"
+        target.parent.mkdir(parents=True)
+        target.write_text('m = __import__("clip_atlas.sources.local")\n', encoding="utf-8")
+        errors = guard.check_py_source_file(target, src_root)
+        assert any("Cross-layer import forbidden" in e for e in errors)
+
+
+def test_multiline_and_tuple_silent_except_blocked() -> None:
+    samples = [
+        "try:\n    x()\nexcept Exception:\n    _ = 1\n    pass\n",
+        "try:\n    x()\nexcept (ValueError, Exception):\n    return None\n",
+        "try:\n    x()\nexcept:\n    log()\n",
+    ]
+    for code in samples:
+        tree = ast.parse(code)
+        handlers = [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)]
+        assert len(handlers) == 1
+        assert guard.is_silent_except_handler(handlers[0]), code
+
+
+def test_legitimate_exception_handling_allowed() -> None:
+    code = (
+        "try:\n"
+        "    risky()\n"
+        "except Exception as exc:\n"
+        "    logger.error('failed: %s', exc)\n"
+        "    raise\n"
+    )
+    tree = ast.parse(code)
+    handlers = [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)]
+    assert not guard.is_silent_except_handler(handlers[0])
+
+
+def test_tests_ast_catches_dummy_asserts_and_silent_except() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tests_root = Path(tmp)
+        bad_test = tests_root / "test_cheat.py"
+        bad_test.write_text(
+            "def test_fake():\n"
+            "    try:\n"
+            "        assert not False\n"
+            "    except Exception:\n"
+            "        pass\n",
+            encoding="utf-8",
+        )
+        errors = guard.check_test_ast_file(bad_test, tests_root)
+        assert any("Dummy constant assert" in e for e in errors)
+        assert any("Silent/bare except" in e for e in errors)
+
+
+def test_assert_weakening_in_diff_detected() -> None:
+    fake_diff = (
+        "@@ -10,4 +10,2 @@\n"
+        "-    assert result == 42\n"
+        "-    assert len(items) == 3\n"
+        "+    assert result is not None\n"
+    )
+    errors = guard._check_assert_weakening(fake_diff)
+    assert len(errors) == 1
+    assert "Assertion weakening" in errors[0]
+
+
+def test_js_security_hardening_catches_xss_and_allows_safe_regex() -> None:
+    bad_samples = [
+        '"use strict"; el.insertAdjacentHTML("beforeend", x);',
+        '"use strict"; const fn = new Function("return 1");',
+        '"use strict"; el.setAttribute("onclick", "alert(1)");',
+        '"use strict"; const u = "javascript:alert(1)";',
+        '"use strict"; setTimeout("evil()", 10);',
+    ]
+    for js in bad_samples:
+        errs = guard.check_js_content("bad.js", js)
+        assert len(errs) > 0, f"Should have blocked: {js}"
+
+    safe_js = (
+        '"use strict";\n'
+        "((CA) => {\n"
+        "  const re = /foo'bar/g;\n"
+        "  const el = document.createElement('div');\n"
+        "  el.textContent = String(re.test('foo'));\n"
+        "  CA.ok = el.textContent === 'true';\n"
+        "})(window.ClipAtlas = window.ClipAtlas || {});\n"
+    )
+    assert guard.check_js_content("safe.js", safe_js) == []
+
+
+def test_zero_deadlock_code_tree_proof_verification() -> None:
+    tree_hash = "0123456789abcdef"
+    sig = guard.compute_proof_signature(tree_hash, 0, "nightly", "42", "91%")
+    good_line = (
+        f"GUARD_PROOF: sha=abc1234 | code_tree={tree_hash} | dirty=0 | "
+        f"mode=nightly | utc=2026-12-15T06:00:00Z | tests=42 | "
+        f"branch_cov=91% | sig={sig}"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        doc = Path(tmp) / "NIGHTLY_REPORT.md"
+        doc.write_text(f"# Report\n{good_line}\n", encoding="utf-8")
+        assert guard.verify_proof_in_file(doc, expected_code_tree=tree_hash) == []
+
+        tampered = good_line.replace("tests=42", "tests=99")
+        doc.write_text(f"# Report\n{tampered}\n", encoding="utf-8")
+        errs = guard.verify_proof_in_file(doc, expected_code_tree=tree_hash)
+        assert any("signature mismatch" in e for e in errs)
+
+        doc.write_text(f"# Report\n{good_line}\n", encoding="utf-8")
+        drift_errs = guard.verify_proof_in_file(doc, expected_code_tree="fedcba9876543210")
+        assert any("code_tree mismatch" in e for e in drift_errs)
+
+
+def test_red_zone_covers_vps_skills_and_workflows() -> None:
+    assert guard.is_red_zone("vps/run-nightly.sh")
+    assert guard.is_red_zone("skills/clip-atlas-dayshift/SKILL.md")
+    assert guard.is_red_zone(".github/workflows/ci.yml")
+    assert guard.is_red_zone("src/clip_atlas/schema.py")
+    assert not guard.is_red_zone("src/clip_atlas/ingest/subtitles.py")
+
+
+def test_errors_exit_codes_and_guard_self_hygiene() -> None:
+    from clip_atlas.errors import AuditError, ExternalToolError, InputError
+
+    assert InputError.exit_code == 2
+    assert ExternalToolError.exit_code == 3
+    assert AuditError.exit_code == 4
+
+    guard_lines = (ROOT / "scripts" / "guard.py").read_text(encoding="utf-8").splitlines()
+    too_long = [(idx + 1, len(line)) for idx, line in enumerate(guard_lines) if len(line) > 100]
+    assert too_long == []
