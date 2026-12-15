@@ -1,0 +1,24 @@
+# Hermes Agent Profile: clip-atlas-deepseek (Session 1 — Nightly Fixer)
+# Installed into ~/.hermes/profiles/clip-atlas-deepseek/config.yaml
+
+model:
+  provider: "custom"
+  base_url: "https://api.deepseek.com/v1"
+  default: "deepseek-reasoner"
+
+terminal:
+  backend: "local"
+  cwd: "."
+  timeout: 300
+
+agent:
+  max_turns: 90
+  session_stall_timeout: 300
+
+skills:
+  creation_nudge_interval: 0
+  external_dirs:
+    - "__SHARED_SKILLS_DIR__"
+
+cron:
+  catch_up_missed: false

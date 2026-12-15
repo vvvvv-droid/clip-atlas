@@ -12,7 +12,7 @@
   - `scripts/guard.py`、`vps/*`、`skills/*`、`.github/workflows/ci.yml`、`tests/{unit,e2e,fixtures}/*`
 - **红区变更 ADR**：v2.3 -> v3.0 生产硬化升级（`code_tree` 零死锁签名凭证、动态导入/多行吞异常/断言削弱全 AST 拦截、前置 3 轮硬熔断、CI 夜间分流、Schema 唯一性与 `Keyframe.chapter_id` 引用校验、动态剩余体积预算、VPS 物理双会话编排）；`.gitignore` 忽略由 `tests/conftest.py` 确定性生成的二进制/GBK 夹具以保证纯文本仓库与 CI 零脏区。
 - **白天 `GUARD_PROOF`（须经 `python scripts/guard.py --verify-proof docs/HANDOFF.md` 验真）**：
-  `GUARD_PROOF: sha=e308408 | code_tree=9a50adb331764bfb | dirty=0 | mode=dev | utc=2026-12-15T06:36:32Z | tests=26 | branch_cov=83% | sig=d477d40f550d15c1`
+  `GUARD_PROOF: sha=f691faf | code_tree=975542f262a03e1b | dirty=0 | mode=dev | utc=2026-12-15T12:15:26Z | tests=27 | branch_cov=89% | sig=024b6a24b744e33b`
 - **Pending / 已知未完事项（夜间禁止越权补写功能）**：
   - M2（`sources/ytdlp.py`、`sources/rss.py`、Embed 播放器）与 M3（Book View / 批注导出 / EDL）留待下一阶段由白天 Neon 推进。
 - **今晚重点审查项（DeepSeek 排雷 + GLM 只读终审）**：

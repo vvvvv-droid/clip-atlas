@@ -1,0 +1,29 @@
+# Hermes Agent Profile: clip-atlas-glm (Session 2 — Independent Read-Only Auditor)
+# Installed into ~/.hermes/profiles/clip-atlas-glm/config.yaml
+
+model:
+  # Option A: Z.AI / ZhipuAI native Hermes provider (uses GLM_API_KEY)
+  provider: "zai"
+  default: "glm-4.7"
+
+  # Option B: China BigModel direct endpoint (uncomment & comment out Option A)
+  # provider: "custom"
+  # base_url: "https://open.bigmodel.cn/api/paas/v4"
+  # default: "glm-4.7"
+
+terminal:
+  backend: "local"
+  cwd: "."
+  timeout: 180
+
+agent:
+  max_turns: 60
+  session_stall_timeout: 300
+
+skills:
+  creation_nudge_interval: 0
+  external_dirs:
+    - "__SHARED_SKILLS_DIR__"
+
+cron:
+  catch_up_missed: false
