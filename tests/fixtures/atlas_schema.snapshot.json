@@ -1,0 +1,282 @@
+{
+  "$defs": {
+    "Chapter": {
+      "description": "Semantically segmented chapter.",
+      "properties": {
+        "cue_ids": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Cue Ids",
+          "type": "array"
+        },
+        "end_ms": {
+          "minimum": 0,
+          "title": "End Ms",
+          "type": "integer"
+        },
+        "id": {
+          "minimum": 0,
+          "title": "Id",
+          "type": "integer"
+        },
+        "keyframe_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keyframe Id"
+        },
+        "start_ms": {
+          "minimum": 0,
+          "title": "Start Ms",
+          "type": "integer"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "start_ms",
+        "end_ms"
+      ],
+      "title": "Chapter",
+      "type": "object"
+    },
+    "Cue": {
+      "description": "Single cleaned subtitle/transcript segment.",
+      "properties": {
+        "chapter_id": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Chapter Id",
+          "type": "integer"
+        },
+        "end_ms": {
+          "minimum": 0,
+          "title": "End Ms",
+          "type": "integer"
+        },
+        "id": {
+          "minimum": 0,
+          "title": "Id",
+          "type": "integer"
+        },
+        "is_highlight": {
+          "default": false,
+          "title": "Is Highlight",
+          "type": "boolean"
+        },
+        "start_ms": {
+          "minimum": 0,
+          "title": "Start Ms",
+          "type": "integer"
+        },
+        "text_primary": {
+          "title": "Text Primary",
+          "type": "string"
+        },
+        "text_secondary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text Secondary"
+        }
+      },
+      "required": [
+        "id",
+        "start_ms",
+        "end_ms",
+        "text_primary"
+      ],
+      "title": "Cue",
+      "type": "object"
+    },
+    "Keyframe": {
+      "description": "Deduplicated, compressed visual keyframe.",
+      "properties": {
+        "chapter_id": {
+          "minimum": 0,
+          "title": "Chapter Id",
+          "type": "integer"
+        },
+        "id": {
+          "minimum": 0,
+          "title": "Id",
+          "type": "integer"
+        },
+        "phash": {
+          "default": "",
+          "title": "Phash",
+          "type": "string"
+        },
+        "timestamp_ms": {
+          "minimum": 0,
+          "title": "Timestamp Ms",
+          "type": "integer"
+        },
+        "webp_base64": {
+          "pattern": "^data:image/webp;base64,[A-Za-z0-9+/=]+$",
+          "title": "Webp Base64",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "timestamp_ms",
+        "chapter_id",
+        "webp_base64"
+      ],
+      "title": "Keyframe",
+      "type": "object"
+    },
+    "MediaFingerprint": {
+      "description": "Lightweight fingerprint for pure-JS local media matching under file://.",
+      "properties": {
+        "edge_fnv1a_hex": {
+          "default": "",
+          "pattern": "^([0-9a-f]{16})?$",
+          "title": "Edge Fnv1A Hex",
+          "type": "string"
+        },
+        "file_size": {
+          "default": 0,
+          "minimum": 0,
+          "title": "File Size",
+          "type": "integer"
+        }
+      },
+      "title": "MediaFingerprint",
+      "type": "object"
+    },
+    "SourceKind": {
+      "enum": [
+        "local_video",
+        "local_audio",
+        "web_video",
+        "podcast_rss"
+      ],
+      "title": "SourceKind",
+      "type": "string"
+    }
+  },
+  "description": "Stage 3: analyze/ output and sole render/ consumer contract (atlas.json).",
+  "properties": {
+    "chapters": {
+      "items": {
+        "$ref": "#/$defs/Chapter"
+      },
+      "title": "Chapters",
+      "type": "array"
+    },
+    "cues": {
+      "items": {
+        "$ref": "#/$defs/Cue"
+      },
+      "title": "Cues",
+      "type": "array"
+    },
+    "doc_id": {
+      "pattern": "^[0-9a-f]{16}$",
+      "title": "Doc Id",
+      "type": "string"
+    },
+    "duration_ms": {
+      "minimum": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "fingerprint": {
+      "$ref": "#/$defs/MediaFingerprint"
+    },
+    "fps": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fps"
+    },
+    "is_bilingual": {
+      "default": false,
+      "title": "Is Bilingual",
+      "type": "boolean"
+    },
+    "keyframes": {
+      "items": {
+        "$ref": "#/$defs/Keyframe"
+      },
+      "title": "Keyframes",
+      "type": "array"
+    },
+    "media_filename": {
+      "anyOf": [
+        {
+          "pattern": "^[^/\\\\]+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Media Filename"
+    },
+    "schema_version": {
+      "default": "1.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_kind": {
+      "$ref": "#/$defs/SourceKind"
+    },
+    "source_url": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source Url"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "doc_id",
+    "title",
+    "source_kind",
+    "duration_ms"
+  ],
+  "title": "AtlasDocument",
+  "type": "object"
+}
