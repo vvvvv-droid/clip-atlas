@@ -47,7 +47,7 @@ def _derive_chapter_title(cues: list[Cue], fallback_idx: int) -> str:
     text = cues[0].text_primary.strip()
     if not text:
         return f"Section {fallback_idx + 1}"
-    snippet = text[:42].rstrip(" ,.;:!?\uff0c\u3002\uff1b\uff1a\uff1f\uff01")
+    snippet = text[:42].rstrip(" ,.;:!?\uff0c\u3002\uff1b\uff1a\uff01\uff1f")
     return snippet if snippet else f"Section {fallback_idx + 1}"
 
 
