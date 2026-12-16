@@ -175,7 +175,9 @@ def _check_chapters_quality(doc: AtlasDocument) -> None:
     if not doc.cues:
         return
     named = sum(
-        1 for ch in doc.chapters if ch.title.strip() and not GENERIC_CHAPTER_RE.match(ch.title)
+        1
+        for ch in doc.chapters
+        if ch.title.strip() and not GENERIC_CHAPTER_RE.match(ch.title.strip())
     )
     if named / len(doc.chapters) < MIN_NAMED_CHAPTER_RATIO:
         raise AuditError(

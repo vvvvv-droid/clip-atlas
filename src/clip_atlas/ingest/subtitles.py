@@ -208,7 +208,8 @@ def parse_subtitle_file(subtitle_path: Path) -> tuple[list[Cue], bool]:
     if not subtitle_path.is_file():
         raise InputError(f"Subtitle file not found: {subtitle_path}")
     text = decode_subtitle_bytes(subtitle_path.read_bytes())
-    precleaned = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", text))
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    precleaned = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", normalized))
     try:
         subs = _load_pysubs2(precleaned, subtitle_path.suffix.lower())
     except Exception as exc:

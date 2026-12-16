@@ -54,9 +54,7 @@
     }
     if (!rawSaved) return fallbackState;
     try {
-      const parsed = sanitizeNotesPayload(JSON.parse(rawSaved));
-      if (parsed.stars.length === 0 && fallbackState.stars.length > 0) return fallbackState;
-      return parsed;
+      return sanitizeNotesPayload(JSON.parse(rawSaved));
     } catch (_err) {
       return fallbackState;
     }

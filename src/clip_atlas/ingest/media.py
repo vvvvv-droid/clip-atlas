@@ -37,7 +37,10 @@ def _parse_fps(rate_str: str) -> float | None:
         except ValueError:
             return None
         is_valid = math.isfinite(num) and math.isfinite(den) and den > 0 and num > 0
-        return round(num / den, 4) if is_valid else None
+        if not is_valid:
+            return None
+        ratio = num / den
+        return round(ratio, 4) if math.isfinite(ratio) else None
     try:
         val = float(rate_str)
     except ValueError:
@@ -52,7 +55,10 @@ def _parse_duration_ms(raw_dur: object) -> int:
         val = float(raw_dur)
     except ValueError:
         return 0
-    return max(0, round(val * 1000)) if math.isfinite(val) else 0
+    if not math.isfinite(val):
+        return 0
+    scaled = val * 1000
+    return max(0, round(scaled)) if math.isfinite(scaled) else 0
 
 
 def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
@@ -69,8 +75,12 @@ def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
             continue
         if not (math.isfinite(start_s) and math.isfinite(end_s)):
             continue
-        start_ms = max(0, round(start_s * 1000))
-        end_ms = max(start_ms, round(end_s * 1000))
+        start_scaled = start_s * 1000
+        end_scaled = end_s * 1000
+        if not (math.isfinite(start_scaled) and math.isfinite(end_scaled)):
+            continue
+        start_ms = max(0, round(start_scaled))
+        end_ms = max(start_ms, round(end_scaled))
         tags = item.get("tags")
         title = ""
         if isinstance(tags, dict):
