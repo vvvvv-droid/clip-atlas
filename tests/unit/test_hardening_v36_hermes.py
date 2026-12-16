@@ -9,18 +9,20 @@ from types import ModuleType
 from unittest.mock import patch
 
 import pytest
+from typer.testing import CliRunner
 
 from clip_atlas.analyze import TEMPLATE_OVERHEAD_ESTIMATE
 from clip_atlas.analyze.budget import RawFrame
-from clip_atlas.analyze.keyframes import _dedupe_by_phash, finalize_keyframes
+from clip_atlas.analyze.keyframes import _dedupe_by_phash, finalize_keyframes, resolve_ffmpeg
 from clip_atlas.analyze.segmenter import segment_chapters
-from clip_atlas.cli import _probe_tool
+from clip_atlas.cli import _probe_tool, app
 from clip_atlas.errors import AuditError, InputError
 from clip_atlas.ingest.media import (
     _extract_chapters,
     _extract_video_fps,
     _parse_duration_ms,
     _parse_fps,
+    _resolve_binary,
     ingest_bundle,
 )
 from clip_atlas.ingest.subtitles import decode_subtitle_bytes
@@ -339,3 +341,27 @@ def test_ci_nightly_blocks_unauthorized_files_dirty_tree_and_zero_output() -> No
         p.write_text(low_cov + "\n", encoding="utf-8")
         cov_errs = guard.verify_proof_in_file(p, expected_code_tree=tree_hash, min_cov=100)
         assert any("below required 100%" in e for e in cov_errs)
+
+
+def test_env_independent_binary_resolution_and_doctor_mocks() -> None:
+    """Guarantee 100% branch coverage regardless of host PATH binary availability."""
+    with patch("clip_atlas.analyze.keyframes.shutil.which", return_value="/usr/bin/ffmpeg"):
+        assert resolve_ffmpeg("ffmpeg") == "/usr/bin/ffmpeg"
+    with patch("clip_atlas.ingest.media.shutil.which", return_value="/usr/bin/ffprobe"):
+        assert _resolve_binary("ffprobe") == "/usr/bin/ffprobe"
+    with (
+        patch("clip_atlas.cli.shutil.which", return_value="/usr/bin/silent"),
+        patch(
+            "clip_atlas.cli.subprocess.run",
+            return_value=subprocess.CompletedProcess(["/usr/bin/silent"], 0, "", ""),
+        ),
+    ):
+        assert _probe_tool("silent") == "/usr/bin/silent"
+    runner = CliRunner()
+    with (
+        patch("clip_atlas.cli._probe_tool", return_value="mock-ok"),
+        patch("clip_atlas.cli.detect_ffmpeg_fps_mode", return_value=["-fps_mode", "vfr"]),
+    ):
+        res = runner.invoke(app, ["doctor"])
+    assert res.exit_code == 0
+    assert "-fps_mode vfr" in res.stdout
