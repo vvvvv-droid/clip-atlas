@@ -62,6 +62,12 @@ warn_unused_ignores = true
 disallow_any_explicit = true
 plugins = ["pydantic.mypy"]
 
+# Mypy 2.x flags synthesized BaseModel @dataclass_transform Any on subclasses.
+# Explicit `Any` in schema.py is still strictly forbidden by AST in scripts/guard.py.
+[[tool.mypy.overrides]]
+module = ["clip_atlas.schema"]
+disallow_any_explicit = false
+
 [[tool.mypy.overrides]]
 module = ["pysubs2.*", "imagehash.*", "feedparser.*"]
 ignore_missing_imports = true

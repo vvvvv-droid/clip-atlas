@@ -1,5 +1,7 @@
 #!/usr/bin/env sh
 # Install to .git/hooks/pre-push (chmod +x .git/hooks/pre-push)
+set -eu
+
 if [ -x ".venv/Scripts/python.exe" ]; then
   PY=".venv/Scripts/python.exe"
 elif [ -x ".venv/bin/python" ]; then
@@ -9,8 +11,17 @@ else
 fi
 
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-if [ "$BRANCH" = "main" ]; then
-  echo "[pre-push] Direct push to main blocked unless running full dev guard..."
-fi
-
-"$PY" scripts/guard.py --mode dev
+case "$BRANCH" in
+  nightly/*)
+    echo "[pre-push] Nightly branch ($BRANCH) -> enforcing ci-nightly guard + NIGHTLY_REPORT proof"
+    "$PY" scripts/guard.py --mode ci-nightly --verify-proof docs/NIGHTLY_REPORT.md
+    ;;
+  main|dev)
+    echo "[pre-push] Branch ($BRANCH) -> enforcing full dev guard + HANDOFF proof"
+    "$PY" scripts/guard.py --mode dev
+    "$PY" scripts/guard.py --verify-proof docs/HANDOFF.md
+    ;;
+  *)
+    "$PY" scripts/guard.py --mode dev
+    ;;
+esac
