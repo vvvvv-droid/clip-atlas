@@ -17,6 +17,7 @@ from clip_atlas.analyze.keyframes import (
 )
 from clip_atlas.analyze.segmenter import segment_chapters
 from clip_atlas.schema import (
+    HTML_JSON_ESCAPE_CHARS,
     AtlasDocument,
     Chapter,
     Cue,
@@ -28,11 +29,10 @@ from clip_atlas.schema import (
 
 logger = logging.getLogger(__name__)
 TEMPLATE_OVERHEAD_ESTIMATE = 55_000
-ESCAPED_HTML_CHARS = ("&", "<", ">", "\u2028", "\u2029")
 
 
 def _escaped_json_utf8_len(raw_json: str) -> int:
-    extra_bytes = sum(raw_json.count(ch) * 5 for ch in ESCAPED_HTML_CHARS)
+    extra_bytes = sum(raw_json.count(ch) * 5 for ch in HTML_JSON_ESCAPE_CHARS)
     return len(raw_json.encode("utf-8")) + extra_bytes
 
 

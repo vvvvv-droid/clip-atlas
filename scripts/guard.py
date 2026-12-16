@@ -3,12 +3,14 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tokenize
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -45,6 +47,7 @@ MAX_CLI_LINES = 120
 MAX_FUNC_LINES = 60
 MAX_TEST_FUNC_LINES = 85
 MAX_HTML_LINES = 150
+MAX_CSS_LINES = 350
 MAX_JS_LINES = 250
 MAX_JS_FUNC_LINES = 60
 MAX_NIGHTLY_YELLOW_CHANGED_LINES = 150
@@ -130,8 +133,13 @@ PROOF_REGEX = re.compile(
 GET_BY_ID_RE = re.compile(r"""document\.getElementById\(\s*["']([A-Za-z0-9_-]+)["']\s*\)""")
 HTML_ID_RE = re.compile(r"""\bid\s*=\s*["']([A-Za-z0-9_-]+)["']""")
 JS_FUNC_RE = re.compile(r"\b(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\([^)]*\)\s*\{")
+JS_ARROW_FUNC_RE = re.compile(
+    r"\b(?:const|let)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>\s*\{"
+)
 REGEX_PREV_CHARS = set("=(:,![&|?{};")
 REGEX_PREV_KEYWORDS = {"return", "typeof", "void", "delete", "throw", "case", "in", "of"}
+CA_EXPORT_RE = re.compile(r"\bCA\.([A-Za-z0-9_$]+)\s*=\s*\{([^}]*)\}", re.DOTALL)
+CA_REF_RE = re.compile(r"\bCA\.([A-Za-z0-9_$]+)\.([A-Za-z0-9_$]+)\b")
 
 
 def run(
@@ -188,6 +196,54 @@ def _consume_quoted(text: str, start: int, quote: str) -> tuple[str, int]:
     return '""' + ("\n" * newlines), n
 
 
+def _consume_template_expr(text: str, start: int) -> tuple[str, int]:
+    n = len(text)
+    i = start
+    parts: list[str] = [" ("]
+    depth = 1
+    while i < n and depth > 0:
+        c = text[i]
+        if c in {"'", '"', "`"}:
+            sub, i = _consume_quoted(text, i, c)
+            parts.append(sub)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                i += 1
+                break
+        parts.append(c)
+        i += 1
+    parts.append(") ")
+    return "".join(parts), i
+
+
+def _consume_template_literal(text: str, start: int) -> tuple[str, int]:
+    """Strip template text while preserving ${...} expression code for security scanning."""
+    n = len(text)
+    i = start + 1
+    parts: list[str] = ['""']
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                parts.append("\n")
+            i += 2
+            continue
+        if ch == "`":
+            return "".join(parts), i + 1
+        if ch == "$" and i + 1 < n and text[i + 1] == "{":
+            expr_txt, i = _consume_template_expr(text, i + 2)
+            parts.append(expr_txt)
+            continue
+        if ch == "\n":
+            parts.append("\n")
+        i += 1
+    return "".join(parts), n
+
+
 def _consume_regex_literal(text: str, start: int) -> int:
     n = len(text)
     i = start + 1
@@ -228,8 +284,11 @@ def strip_js_comments_and_strings(text: str) -> str:
             chunk = text[i:] if end == -1 else text[i : end + 2]
             out.append("\n" * chunk.count("\n"))
             i = n if end == -1 else end + 2
-        elif ch in {"'", '"', "`"}:
+        elif ch in {"'", '"'}:
             repl, i = _consume_quoted(text, i, ch)
+            out.append(repl)
+        elif ch == "`":
+            repl, i = _consume_template_literal(text, i)
             out.append(repl)
         elif ch == "/" and _is_regex_start(text, i):
             out.append('""')
@@ -298,32 +357,50 @@ def extract_imported_layers(
     return _resolve_relative_import(node, current_rel, targets)
 
 
+def _check_orchestrator_module_target(mod: str, rel_posix: str, lineno: int) -> list[str]:
+    errs: list[str] = []
+    parts = mod.split(".")
+    if parts[0] == "clip_atlas" and len(parts) >= MIN_SUBMODULE_PARTS and parts[1] in LAYERS:
+        errs.append(
+            f"Facade bypass forbidden in {rel_posix}:{lineno}: import from "
+            f"'clip_atlas.{parts[1]}' public __all__, not '{mod}'"
+        )
+    if (
+        rel_posix == "cli.py"
+        and len(parts) >= MIN_LAYER_PARTS
+        and parts[0] == "clip_atlas"
+        and parts[1] in {"sources", "ingest"}
+    ):
+        errs.append(
+            f"CLI layer bypass forbidden in cli.py:{lineno}: route '{parts[1]}' via pipeline.py"
+        )
+    return errs
+
+
 def _check_orchestrator_facade_imports(node: ast.AST, rel_posix: str) -> list[str]:
     errs: list[str] = []
     lineno = getattr(node, "lineno", 0)
-    if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-        parts = node.module.split(".")
-        if parts[0] == "clip_atlas" and len(parts) >= MIN_SUBMODULE_PARTS and parts[1] in LAYERS:
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            errs.extend(_check_orchestrator_module_target(alias.name, rel_posix, lineno))
+        return errs
+    if isinstance(node, ast.ImportFrom):
+        if node.level > 0:
             errs.append(
-                f"Facade bypass forbidden in {rel_posix}:{lineno}: import from "
-                f"'clip_atlas.{parts[1]}' public __all__, not '{node.module}'"
+                f"Relative import forbidden in orchestrator {rel_posix}:{lineno} "
+                "(use explicit 'clip_atlas.<layer>' facade)"
             )
-        if (
-            rel_posix == "cli.py"
-            and len(parts) >= MIN_LAYER_PARTS
-            and parts[1] in {"sources", "ingest"}
-        ):
-            errs.append(
-                f"CLI layer bypass forbidden in cli.py:{lineno}: route '{parts[1]}' via pipeline.py"
-            )
-        if parts[0] == "clip_atlas":
-            for alias in node.names:
-                is_dunder = alias.name.startswith("__") and alias.name.endswith("__")
-                if alias.name.startswith("_") and not is_dunder:
-                    errs.append(
-                        f"Cross-module private import '{alias.name}' forbidden in "
-                        f"{rel_posix}:{lineno}"
-                    )
+            return errs
+        if node.module:
+            errs.extend(_check_orchestrator_module_target(node.module, rel_posix, lineno))
+            if node.module.split(".")[0] == "clip_atlas":
+                for alias in node.names:
+                    is_dunder = alias.name.startswith("__") and alias.name.endswith("__")
+                    if alias.name.startswith("_") and not is_dunder:
+                        errs.append(
+                            f"Cross-module private import '{alias.name}' forbidden in "
+                            f"{rel_posix}:{lineno}"
+                        )
     return errs
 
 
@@ -390,20 +467,40 @@ def _is_pure_literal_expr(expr: ast.expr) -> bool:
     return False
 
 
+def _is_trivial_len_check(test: ast.Compare) -> bool:
+    if len(test.ops) != 1 or len(test.comparators) != 1:
+        return False
+    is_len = (
+        isinstance(test.left, ast.Call)
+        and isinstance(test.left.func, ast.Name)
+        and test.left.func.id == "len"
+    )
+    rhs = test.comparators[0]
+    is_zero = isinstance(rhs, ast.Constant) and rhs.value == 0
+    return is_len and is_zero and isinstance(test.ops[0], ast.GtE)
+
+
+def _is_dummy_compare(test: ast.Compare) -> bool:
+    if _is_trivial_len_check(test):
+        return True
+    if _is_pure_literal_expr(test.left) and all(_is_pure_literal_expr(c) for c in test.comparators):
+        return True
+    return len(test.comparators) == 1 and ast.dump(test.left) == ast.dump(test.comparators[0])
+
+
 def _is_dummy_assert(node: ast.Assert) -> bool:
     test = node.test
     if isinstance(test, ast.Constant) and bool(test.value) is True:
         return True
+    if (
+        isinstance(test, ast.BoolOp)
+        and isinstance(test.op, ast.Or)
+        and any(isinstance(v, ast.Constant) and bool(v.value) is True for v in test.values)
+    ):
+        return True
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         return isinstance(test.operand, ast.Constant) and bool(test.operand.value) is False
-    if isinstance(test, ast.Compare):
-        if _is_pure_literal_expr(test.left) and all(
-            _is_pure_literal_expr(c) for c in test.comparators
-        ):
-            return True
-        if len(test.comparators) == 1 and ast.dump(test.left) == ast.dump(test.comparators[0]):
-            return True
-    return False
+    return isinstance(test, ast.Compare) and _is_dummy_compare(test)
 
 
 def _test_func_has_assertion(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -464,12 +561,24 @@ def _check_forbidden_attr_or_call(node: ast.AST, rel_posix: str, lineno: int) ->
 def _check_common_node_safety(node: ast.AST, rel_posix: str) -> list[str]:
     errs: list[str] = []
     lineno = getattr(node, "lineno", 0)
-    if (
-        isinstance(node, ast.ImportFrom)
-        and node.module in {"typing", "typing_extensions"}
-        and any(alias.name == "Any" for alias in node.names)
-    ):
-        errs.append(f"Explicit Any import forbidden in {rel_posix}:{lineno}")
+    if isinstance(node, ast.ImportFrom):
+        if node.module in {"typing", "typing_extensions"} and any(
+            alias.name == "Any" for alias in node.names
+        ):
+            errs.append(f"Explicit Any import forbidden in {rel_posix}:{lineno}")
+        if node.module == "subprocess":
+            for alias in node.names:
+                if alias.name in FORBIDDEN_SUBPROCESS_ATTRS or alias.name == "run":
+                    errs.append(
+                        f"Direct 'from subprocess import {alias.name}' forbidden in "
+                        f"{rel_posix}:{lineno} (use 'import subprocess; subprocess.run(...)')"
+                    )
+        if node.module == "os":
+            for alias in node.names:
+                if alias.name in {"system", "popen"}:
+                    errs.append(
+                        f"Direct 'from os import {alias.name}' forbidden in {rel_posix}:{lineno}"
+                    )
     errs.extend(_check_forbidden_attr_or_call(node, rel_posix, lineno))
     return errs
 
@@ -639,26 +748,72 @@ def check_test_ast_file(py_file: Path, tests_root: Path) -> list[str]:
     return errors
 
 
+def _collect_internal_imports(src_root: Path) -> set[str]:
+    imported: set[str] = set()
+    for py_file in sorted(src_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module)
+                for alias in node.names:
+                    imported.add(f"{node.module}.{alias.name}")
+    return imported
+
+
+def check_orphan_python_modules(src_root: Path) -> list[str]:
+    if not src_root.exists():
+        return []
+    imported = _collect_internal_imports(src_root)
+    errors: list[str] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        rel = py_file.relative_to(src_root)
+        if len(rel.parts) < MIN_LAYER_PARTS or rel.name == "__init__.py":
+            continue
+        mod_name = "clip_atlas." + ".".join(rel.with_suffix("").parts)
+        if mod_name not in imported:
+            errors.append(f"Orphan Python module forbidden (unused in src/): {rel.as_posix()}")
+    return errors
+
+
+def _check_guard_self(guard_self: Path) -> list[str]:
+    text = guard_self.read_text(encoding="utf-8")
+    errs: list[str] = []
+    for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+        if tok.type == tokenize.COMMENT:
+            for pattern, msg in REPO_ANTI_CHEAT:
+                if re.search(pattern, tok.string):
+                    errs.append(f"Comment anti-cheat violation in scripts/guard.py: {msg}")
+    guard_tree = ast.parse(text, filename=str(guard_self))
+    errs.extend(_check_func_hygiene(guard_tree, "scripts/guard.py", MAX_FUNC_LINES))
+    for node in ast.walk(guard_tree):
+        errs.extend(_check_common_node_safety(node, "scripts/guard.py"))
+    return errs
+
+
 def check_python_architecture() -> list[str]:
     errors: list[str] = []
     src_root = ROOT / "src" / "clip_atlas"
     if src_root.exists():
         for py_file in sorted(src_root.rglob("*.py")):
             errors.extend(check_py_source_file(py_file, src_root))
+        errors.extend(check_orphan_python_modules(src_root))
     tests_root = ROOT / "tests"
     if tests_root.exists():
         for py_file in sorted(tests_root.rglob("*.py")):
             errors.extend(check_test_ast_file(py_file, tests_root))
     guard_self = ROOT / "scripts" / "guard.py"
     if guard_self.is_file():
-        guard_tree = ast.parse(guard_self.read_text(encoding="utf-8"), filename=str(guard_self))
-        errors.extend(_check_func_hygiene(guard_tree, "scripts/guard.py", MAX_FUNC_LINES))
+        errors.extend(_check_guard_self(guard_self))
     return errors
 
 
 def _check_js_func_lengths(name: str, sanitized: str) -> list[str]:
     errs: list[str] = []
-    for match in JS_FUNC_RE.finditer(sanitized):
+    matches = [*JS_FUNC_RE.finditer(sanitized), *JS_ARROW_FUNC_RE.finditer(sanitized)]
+    for match in matches:
         fn_name = match.group(1)
         start_idx = match.end() - 1
         start_line = sanitized.count("\n", 0, match.start()) + 1
@@ -748,13 +903,48 @@ def _check_html_and_css(tpl_dir: Path) -> tuple[set[str], str, list[str]]:
             ).strip()
             if body:
                 errors.append("base.html contains inline JS logic; move all logic to js/*.js")
-    style_css = tpl_dir / "style.css"
-    if style_css.exists():
-        css_text = style_css.read_text(encoding="utf-8")
-        for pattern, msg in FORBIDDEN_CSS_PATTERNS:
-            if re.search(pattern, css_text, re.IGNORECASE):
-                errors.append(f"CSS offline violation in style.css: {msg}")
+    errors.extend(_check_style_css(tpl_dir / "style.css"))
     return html_ids, html_text, errors
+
+
+def _check_style_css(style_css: Path) -> list[str]:
+    if not style_css.exists():
+        return []
+    errs: list[str] = []
+    css_text = style_css.read_text(encoding="utf-8")
+    css_lines = len(css_text.splitlines())
+    if css_lines > MAX_CSS_LINES:
+        errs.append(f"style.css line limit exceeded ({css_lines} > {MAX_CSS_LINES})")
+    for pattern, msg in FORBIDDEN_CSS_PATTERNS:
+        if re.search(pattern, css_text, re.IGNORECASE):
+            errs.append(f"CSS offline violation in style.css: {msg}")
+    return errs
+
+
+def check_js_module_contracts(js_sources: dict[str, str]) -> list[str]:
+    """Verify every CA.<module>.<member> call resolves to an exported member."""
+    exports: dict[str, set[str]] = {}
+    sanitized_map: dict[str, str] = {}
+    for name, content in js_sources.items():
+        sanitized = strip_js_comments_and_strings(content)
+        sanitized_map[name] = sanitized
+        for match in CA_EXPORT_RE.finditer(sanitized):
+            mod, body = match.group(1), match.group(2)
+            members = {
+                tok.split(":")[0].strip()
+                for tok in body.split(",")
+                if tok.strip() and tok.split(":")[0].strip().isidentifier()
+            }
+            exports.setdefault(mod, set()).update(members)
+    errors: list[str] = []
+    for name, sanitized in sanitized_map.items():
+        for match in CA_REF_RE.finditer(sanitized):
+            mod, prop = match.group(1), match.group(2)
+            if mod not in exports:
+                errors.append(f"JS contract violation in {name}: unknown module 'CA.{mod}'")
+            elif prop not in exports[mod]:
+                errors.append(f"JS contract violation in {name}: 'CA.{mod}.{prop}' is not exported")
+    return errors
 
 
 def check_frontend_templates(*, quiet: bool = False) -> list[str]:
@@ -783,6 +973,8 @@ def check_frontend_templates(*, quiet: bool = False) -> list[str]:
         tpl_var = f"js_{js_file.stem}"
         if html_text and tpl_var not in html_text:
             errors.append(f"Orphan JS module not injected in base.html: {{{{ {tpl_var} }}}}")
+    js_sources = {p.name: p.read_text(encoding="utf-8") for p in js_files}
+    errors.extend(check_js_module_contracts(js_sources))
     return errors
 
 
@@ -1086,7 +1278,7 @@ def _emit_failure(mode: str, branch: str, errors: list[str], *, as_json: bool) -
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="clip-atlas v3.2 mechanical guard")
+    parser = argparse.ArgumentParser(description="clip-atlas v3.4 mechanical guard")
     parser.add_argument("--mode", choices=["dev", "nightly", "ci-nightly"], default="dev")
     parser.add_argument("--verify-proof", type=Path, default=None)
     parser.add_argument("--json", action="store_true", dest="as_json")

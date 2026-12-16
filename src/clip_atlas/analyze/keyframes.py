@@ -19,6 +19,7 @@ from clip_atlas.analyze.budget import (
     allocate_keyframe_budget,
     compute_dynamic_frame_budget,
     select_within_cap,
+    uniform_sample_indices,
 )
 from clip_atlas.errors import ExternalToolError
 from clip_atlas.schema import Chapter, Keyframe
@@ -225,8 +226,10 @@ def _fallback_uniform_frames(
             target_times.append((ts, 0))
 
     unique_times = list(dict.fromkeys(target_times))
+    picks = uniform_sample_indices(len(unique_times), MAX_KEYFRAMES)
+    unique_times = [unique_times[i] for i in picks]
     frames: list[RawFrame] = []
-    for ts_ms, ch_id in unique_times[:MAX_KEYFRAMES]:
+    for ts_ms, ch_id in unique_times:
         raw_bytes = _extract_single_frame(media_path, ts_ms, ffmpeg_bin)
         if raw_bytes:
             frames.append(

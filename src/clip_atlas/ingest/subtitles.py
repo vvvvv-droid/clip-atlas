@@ -10,7 +10,7 @@ import charset_normalizer
 import pysubs2
 
 from clip_atlas.errors import InputError
-from clip_atlas.schema import Cue
+from clip_atlas.schema import CJK_CHAR_RANGE, Cue
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ VTT_TIME_TAG_RE = re.compile(r"<(?:\d{1,3}:)?\d{2}:\d{2}\.\d{3}>")
 VTT_CUE_TAG_RE = re.compile(r"</?c(?:\.[^>]*)?>", re.IGNORECASE)
 BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
-CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+CJK_RE = re.compile(f"[{CJK_CHAR_RANGE}]")
 LATIN_RE = re.compile(r"[A-Za-z]{2,}")
 ROLLING_MAX_GAP_MS = 1500
 SHORT_MERGE_GAP_MS = 250

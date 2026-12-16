@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -137,7 +138,10 @@ def test_media_probe_error_paths_and_audio_only_mp4_downgrade(tmp_path: Path) ->
     assert ch_out[0].title == "Chapter 2"
     assert _extract_video_fps("invalid") == (False, None)
     assert _extract_video_fps(["bad", {"codec_type": "audio"}]) == (False, None)
-    assert _resolve_binary("python") != ""
+    py_bin = (
+        Path(sys.executable).name if shutil.which(Path(sys.executable).name) else sys.executable
+    )
+    assert _resolve_binary(py_bin) != ""
     assert _try_pair_dual_tracks([], []) is None
 
     pri = [

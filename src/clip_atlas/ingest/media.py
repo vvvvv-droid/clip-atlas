@@ -66,6 +66,7 @@ def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
         chapters.append(
             RawChapter(title=title or f"Chapter {idx + 1}", start_ms=start_ms, end_ms=end_ms)
         )
+    chapters.sort(key=lambda c: (c.start_ms, c.end_ms))
     return chapters
 
 
@@ -145,6 +146,8 @@ def probe_media(media_path: Path, ffprobe_bin: str = "ffprobe") -> MediaProbeRes
 def _try_pair_dual_tracks(primary: list[Cue], secondary: list[Cue]) -> list[Cue] | None:
     if not primary or not secondary:
         return None
+    primary = sorted(primary, key=lambda c: (c.start_ms, c.end_ms))
+    secondary = sorted(secondary, key=lambda c: (c.start_ms, c.end_ms))
     used_sec: set[int] = set()
     paired: list[Cue] = []
     matches = 0

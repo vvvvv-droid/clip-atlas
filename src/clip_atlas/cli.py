@@ -13,9 +13,9 @@ from clip_atlas.analyze import detect_ffmpeg_fps_mode
 from clip_atlas.errors import AuditError, ClipAtlasError, InputError
 from clip_atlas.pipeline import BuildOptions, run_build_pipeline
 from clip_atlas.render import MAX_HTML_BYTES, audit_html
+from clip_atlas.schema import SUBTITLE_EXTS as SUBTITLE_EXTS
 
 app = typer.Typer(name="clip-atlas", help="Offline-first interactive video/podcast index builder.")
-SUBTITLE_EXTS = {".srt", ".vtt", ".ass", ".ssa"}
 
 
 def _probe_tool(name: str, version_flag: str = "--version") -> str:

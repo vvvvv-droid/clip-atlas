@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# clip-atlas v3.2 Deterministic Dual-Session Nightly Runner (VPS Hermes)
+# clip-atlas v3.4 Deterministic Dual-Session Nightly Runner (VPS Hermes)
 # Enforces physical context isolation between:
 #   - Session 1 (DeepSeek): Bug hunting, TDD regression tests, surgical fixes
 #   - Session 2 (GLM):      Strictly read-only audit + cryptographic proof check

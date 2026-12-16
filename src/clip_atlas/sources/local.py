@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from clip_atlas.errors import InputError
+from clip_atlas.schema import SUBTITLE_EXTS as SUBTITLE_EXTS
 from clip_atlas.schema import MediaBundle, MediaFingerprint, SourceKind
 
 logger = logging.getLogger(__name__)
@@ -16,7 +17,6 @@ FNV_MASK = 0xFFFFFFFFFFFFFFFF
 
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac", ".opus", ".wma"}
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".ts"}
-SUBTITLE_EXTS = (".srt", ".vtt", ".ass", ".ssa")
 STEM_SEPARATORS = (".", "_", "-")
 
 

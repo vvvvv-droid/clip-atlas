@@ -6,7 +6,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 
-from clip_atlas.schema import Chapter, Cue, ParsedMedia, RawChapter
+from clip_atlas.schema import CJK_CHAR_RANGE, Chapter, Cue, ParsedMedia, RawChapter
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,7 @@ TEXTTILING_WINDOW = 3
 COSINE_VALLEY_THRESHOLD = 0.15
 MIN_CHAPTER_CUES = 2
 WORD_RE = re.compile(r"[a-z0-9]{2,}")
-CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+CJK_RUN_RE = re.compile(f"[{CJK_CHAR_RANGE}]+")
 
 
 def _tokenize_text(text: str) -> Counter[str]:

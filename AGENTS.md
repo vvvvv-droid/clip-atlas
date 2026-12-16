@@ -1,4 +1,4 @@
-# AGENTS.md — clip-atlas 双 Agent 昼夜协同宪法（v3.2 零死锁与全AST防屎山硬化版）
+# AGENTS.md — clip-atlas 双 Agent 昼夜协同宪法（v3.4 零死锁与全AST防屎山硬化版）
 
 **适用范围**：本文件为 `clip-atlas` 仓库最高工程宪法（【红区】只读文件）。所有本地与远程 AI Coding Agent（白天本地 Antigravity / Neon，夜间 Linux VPS Hermes 调度的 DeepSeek 与 GLM）必须无条件遵守。所有红线均由 `scripts/guard.py` 与 `vps/run-nightly.sh` 双重机械执法，违规即硬拦。
 

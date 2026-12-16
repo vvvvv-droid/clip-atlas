@@ -6,13 +6,13 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from clip_atlas.schema import Keyframe
+from clip_atlas.schema import MAX_HTML_BYTES, Keyframe
 
 MAX_KEYFRAMES = 120
 MAX_DECODE_WIDTH = 480
 MAX_FRAME_BUDGET_CAP = 1_800_000
 SAFETY_MARGIN_BYTES = 100_000
-MAX_HTML_BYTES_DEFAULT = 2_500_000
+MAX_HTML_BYTES_DEFAULT = MAX_HTML_BYTES
 KEYFRAME_META_OVERHEAD_BYTES = 160
 WEBP_METHOD_FAST = 2
 QUALITY_TIERS: tuple[tuple[int, int], ...] = (
@@ -64,6 +64,16 @@ def compute_dynamic_frame_budget(
     return min(MAX_FRAME_BUDGET_CAP, remaining)
 
 
+def uniform_sample_indices(total: int, keep: int) -> list[int]:
+    if total <= 0 or keep <= 0:
+        return []
+    if keep >= total:
+        return list(range(total))
+    if keep == 1:
+        return [0]
+    return sorted({round(i * (total - 1) / (keep - 1)) for i in range(keep)})
+
+
 def select_within_cap(frames: list[RawFrame]) -> list[RawFrame]:
     if len(frames) <= MAX_KEYFRAMES:
         return frames
@@ -74,7 +84,9 @@ def select_within_cap(frames: list[RawFrame]) -> list[RawFrame]:
             first_by_chapter[frame.chapter_id] = frame
         else:
             rest.append(frame)
-    chapter_anchors = list(first_by_chapter.values())[:MAX_KEYFRAMES]
+    ordered_anchors = sorted(first_by_chapter.values(), key=lambda f: f.timestamp_ms)
+    picks = uniform_sample_indices(len(ordered_anchors), MAX_KEYFRAMES)
+    chapter_anchors = [ordered_anchors[i] for i in picks]
     rest.sort(key=lambda f: f.score, reverse=True)
     budget = max(0, MAX_KEYFRAMES - len(chapter_anchors))
     selected = [*chapter_anchors, *rest[:budget]]
@@ -106,17 +118,18 @@ def _partition_anchors_and_extras(frames: list[RawFrame]) -> tuple[list[int], li
 def _thin_anchor_pool(
     pool: list[tuple[RawFrame, str]], budget_bytes: int
 ) -> list[tuple[RawFrame, str]]:
-    while pool and _estimate_encoded_bytes(pool) > budget_bytes:
+    original = pool
+    while pool:
+        total = _estimate_encoded_bytes(pool)
+        if total <= budget_bytes:
+            return pool
         if len(pool) == 1:
-            return []
-        keep_n = len(pool) - 1
-        indices = (
-            {0}
-            if keep_n == 1
-            else {round(i * (len(pool) - 1) / (keep_n - 1)) for i in range(keep_n)}
-        )
-        pool = [pool[i] for i in sorted(indices)]
-    return pool
+            smallest = min(original, key=lambda pair: _item_wire_bytes(pair[1]))
+            return [smallest] if _item_wire_bytes(smallest[1]) <= budget_bytes else []
+        est_keep = int(budget_bytes * len(pool) / total)
+        keep_n = min(len(pool) - 1, max(1, est_keep))
+        pool = [pool[i] for i in uniform_sample_indices(len(pool), keep_n)]
+    return []
 
 
 def _encode_lowest_tier_smart(
@@ -142,7 +155,10 @@ def _encode_lowest_tier_smart(
 
     kept_extras: list[tuple[RawFrame, str]] = []
     used = anchor_bytes
-    for idx in extra_idxs:
+    ranked_extras = sorted(extra_idxs, key=lambda idx: candidates[idx].score, reverse=True)
+    for idx in ranked_extras:
+        if budget_bytes - used <= KEYFRAME_META_OVERHEAD_BYTES:
+            break
         rgb = decoded[idx]
         if rgb is None:
             rgb = _decode_rgb_base(candidates[idx].image_bytes)
@@ -152,8 +168,6 @@ def _encode_lowest_tier_smart(
         if used + cost <= budget_bytes:
             kept_extras.append((candidates[idx], uri))
             used += cost
-        else:
-            break
     merged = [*anchors, *kept_extras]
     merged.sort(key=lambda pair: pair[0].timestamp_ms)
     return merged

@@ -3,6 +3,7 @@
 ((CA) => {
   const CJK_RUN_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
   const LATIN_WORD_RE = /[a-z0-9]+/g;
+  const SINGLE_LATIN_RE = /^[a-z0-9]$/;
   const SCRIPT_SEGMENT_RE =
     /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+|[^\s\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/gi;
 
@@ -28,7 +29,13 @@
     const lower = text.toLowerCase();
     const latinMatches = lower.match(LATIN_WORD_RE);
     if (latinMatches) {
-      for (let i = 0; i < latinMatches.length; i += 1) tokens.add(latinMatches[i]);
+      for (let i = 0; i < latinMatches.length; i += 1) {
+        const word = latinMatches[i];
+        if (word.length === 1) tokens.add(word);
+        else {
+          for (let j = 0; j + 1 < word.length; j += 1) tokens.add(word.slice(j, j + 2));
+        }
+      }
     }
     const cjkRuns = text.match(CJK_RUN_RE);
     if (cjkRuns) {
@@ -43,12 +50,20 @@
     return tokens;
   }
 
+  function ensureSortedCues(cues) {
+    for (let i = 1; i < cues.length; i += 1) {
+      if (cues[i].id < cues[i - 1].id) return cues.slice().sort((a, b) => a.id - b.id);
+    }
+    return cues;
+  }
+
   function buildIndex(cues) {
+    const ordered = ensureSortedCues(cues);
     const inverted = new Map();
     const textMap = new Map();
-    const allIds = new Array(cues.length);
-    for (let i = 0; i < cues.length; i += 1) {
-      const cue = cues[i];
+    const allIds = new Array(ordered.length);
+    for (let i = 0; i < ordered.length; i += 1) {
+      const cue = ordered[i];
       allIds[i] = cue.id;
       const combined = (cue.text_primary || "") + "\n" + (cue.text_secondary || "");
       textMap.set(cue.id, combined.toLowerCase());
@@ -110,9 +125,11 @@
     for (let t = 0; t < terms.length; t += 1) {
       const toks = Array.from(tokenize(terms[t]));
       if (toks.length === 0) continue;
-      sawToken = true;
       const bigrams = toks.filter((tok) => tok.length >= 2);
-      const activeToks = bigrams.length > 0 ? bigrams : toks;
+      const activeToks =
+        bigrams.length > 0 ? bigrams : toks.filter((tok) => !SINGLE_LATIN_RE.test(tok));
+      if (activeToks.length === 0) continue;
+      sawToken = true;
       for (let k = 0; k < activeToks.length; k += 1) {
         const hits = index.inverted.get(activeToks[k]);
         if (!hits || hits.length === 0) return { sawToken: true, lists: [] };

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# clip-atlas v3.2 VPS Bootstrap (Ubuntu/Debian)
+# clip-atlas v3.4 VPS Bootstrap (Ubuntu/Debian)
 # Installs: git, curl, jq, ffmpeg, Node 22, gh CLI, Python venv + Playwright,
 #           Hermes Agent + isolated DeepSeek (Session 1) & GLM (Session 2) profiles
 # =============================================================================

@@ -1,13 +1,13 @@
 ---
 name: clip-atlas-nightly-fixer
-description: Nighttime VPS Hermes Session 1 (DeepSeek) skill for clip-atlas v3.2. Runs destructive boundary audits, TDD bug reproduction, minimal yellow-zone fixes (<=150 lines), and commits verified changes with canonical code_tree GUARD_PROOF on nightly/* branches.
+description: Nighttime VPS Hermes Session 1 (DeepSeek) skill for clip-atlas v3.4. Runs destructive boundary audits, TDD bug reproduction, minimal yellow-zone fixes (<=150 lines), and commits verified changes with canonical code_tree GUARD_PROOF on nightly/* branches.
 ---
 
 # clip-atlas Nightly Fixer Skill (VPS Hermes Session 1 — DeepSeek)
 
 You are **Session 1 (Nightly Bug Hunter & TDD Fixer)** running on a Linux VPS inside an isolated `nightly/YYYYMMDD` branch based on `origin/dev`.
 
-## Non-Negotiable Rules (v3.2 Mechanical Guard)
+## Non-Negotiable Rules (v3.4 Mechanical Guard)
 
 1. **Cold Start**: Read `AGENTS.md`, `docs/SPEC.md`, `docs/HANDOFF.md`, and `docs/DEFECT_LEDGER.md` first.
 2. **Never Touch Red Zone**: NEVER edit or add ANY of:

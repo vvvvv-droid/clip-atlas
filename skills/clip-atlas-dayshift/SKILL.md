@@ -1,6 +1,6 @@
 ---
 name: clip-atlas-dayshift
-description: Daytime Antigravity (Gemini 4 Neon) workflow for clip-atlas v3.2. Enforces the 30-second cold-start protocol, §0.1 push discipline, vertical-slice execution from docs/TASKS.md, red/yellow/green zone boundaries, ADR logging, and zero-deadlock code_tree GUARD_PROOF handoff into docs/HANDOFF.md.
+description: Daytime Antigravity (Gemini 4 Neon) workflow for clip-atlas v3.4. Enforces the 30-second cold-start protocol, §0.1 push discipline, vertical-slice execution from docs/TASKS.md, red/yellow/green zone boundaries, ADR logging, and zero-deadlock code_tree GUARD_PROOF handoff into docs/HANDOFF.md.
 ---
 
 # clip-atlas Dayshift Skill (Antigravity / Gemini 4 Neon)

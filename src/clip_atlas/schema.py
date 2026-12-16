@@ -5,6 +5,11 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field, model_validator
 
+MAX_HTML_BYTES = 2_500_000
+SUBTITLE_EXTS: tuple[str, ...] = (".srt", ".vtt", ".ass", ".ssa")
+HTML_JSON_ESCAPE_CHARS: tuple[str, ...] = ("&", "<", ">", "\u2028", "\u2029")
+CJK_CHAR_RANGE = r"\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af"
+
 
 class SourceKind(StrEnum):
     LOCAL_VIDEO = "local_video"

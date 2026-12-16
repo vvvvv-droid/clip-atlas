@@ -9,12 +9,12 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import ValidationError
 
 from clip_atlas.errors import AuditError
+from clip_atlas.schema import MAX_HTML_BYTES as MAX_HTML_BYTES
 from clip_atlas.schema import AtlasDocument
 
 logger = logging.getLogger(__name__)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
-MAX_HTML_BYTES = 2_500_000
 MIN_NAMED_CHAPTER_RATIO = 0.5
 ATLAS_DATA_RE = re.compile(
     r'<script\s+id="atlas-data"\s+type="application/json">(.*?)</script>',
@@ -63,11 +63,12 @@ EXTERNAL_REF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[A-Za-z0-9_.\s\\-]+"), "Windows drive path"),
+    (re.compile(r"(?<![A-Za-z0-9_:/])[A-Za-z]:/[A-Za-z0-9_.\s/-]+"), "Windows POSIX drive path"),
     (re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\\\[A-Za-z0-9_.\s\\-]+"), "Escaped Windows path"),
     (re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$-]+"), "UNC path"),
     (
         re.compile(
-            r"(?<![A-Za-z0-9_:/])/(?:Users|home|root|opt|mnt|tmp|var|private)/[A-Za-z0-9_.-]+/"
+            r"(?<![A-Za-z0-9_:/])/(?:Users|home|root|opt|mnt|tmp|var|private|Volumes|etc)/[A-Za-z0-9_.-]+/"
         ),
         "POSIX local path",
     ),
@@ -131,8 +132,11 @@ def audit_html(html_text: str) -> AtlasDocument:
     doc = _check_embedded_json(html_text)
     _check_chapters_quality(doc)
 
+    html_without_data = ATLAS_DATA_RE.sub(
+        '<script id="atlas-data" type="application/json">{}</script>', html_text
+    )
     for pattern, label in EXTERNAL_REF_PATTERNS:
-        if pattern.search(html_text):
+        if pattern.search(html_without_data):
             raise AuditError(f"External dependency forbidden in single-file HTML: {label}")
 
     text_without_blobs = WEBP_DATA_URI_RE.sub("data:image/webp;base64,BLOB", html_text)

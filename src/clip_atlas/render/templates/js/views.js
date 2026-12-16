@@ -11,32 +11,41 @@
     return Array.from(new Set(rawTerms)).sort((a, b) => b.length - a.length);
   }
 
+  function buildLowerOffsetMap(raw) {
+    const map = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const folded = raw[i].toLowerCase();
+      for (let k = 0; k < folded.length; k += 1) map.push(i);
+    }
+    map.push(raw.length);
+    return map;
+  }
+
   function appendHighlightedText(container, text, query) {
     const raw = text || "";
     const terms = extractHighlightTerms(query);
-    if (terms.length === 0) {
-      container.textContent = raw;
-      return;
-    }
+    if (terms.length === 0) { container.textContent = raw; return; }
     const lower = raw.toLowerCase();
+    const offsetMap = lower.length === raw.length ? null : buildLowerOffsetMap(raw);
+    const toRaw = (idx) => (offsetMap ? offsetMap[Math.min(idx, offsetMap.length - 1)] : idx);
     let pos = 0;
-    while (pos < raw.length) {
+    while (pos < lower.length) {
       let bestHit = -1;
       let bestLen = 0;
       for (let t = 0; t < terms.length; t += 1) {
         const hit = lower.indexOf(terms[t], pos);
         const wins = bestHit === -1 || hit < bestHit || (hit === bestHit && terms[t].length > bestLen);
-        if (hit !== -1 && wins) {
-          bestHit = hit;
-          bestLen = terms[t].length;
-        }
+        if (hit !== -1 && wins) { bestHit = hit; bestLen = terms[t].length; }
       }
       if (bestHit === -1) {
-        container.appendChild(document.createTextNode(raw.slice(pos)));
+        container.appendChild(document.createTextNode(raw.slice(toRaw(pos))));
         break;
       }
-      if (bestHit > pos) container.appendChild(document.createTextNode(raw.slice(pos, bestHit)));
-      container.appendChild(el("mark", "", raw.slice(bestHit, bestHit + bestLen)));
+      const rawPos = toRaw(pos);
+      const rawStart = toRaw(bestHit);
+      const rawEnd = toRaw(bestHit + bestLen);
+      if (rawStart > rawPos) container.appendChild(document.createTextNode(raw.slice(rawPos, rawStart)));
+      container.appendChild(el("mark", "", raw.slice(rawStart, rawEnd)));
       pos = bestHit + bestLen;
     }
   }
@@ -141,11 +150,9 @@
       for (let i = state.rendered; i < targetEnd; i += 1) {
         const cue = cueMap.get(state.ids[i]);
         if (cue) {
-          frag.appendChild(
-            buildCueRow(cue, state.query, notesStore, () => {
-              if (state.starsOnly) flushDom(true);
-            })
-          );
+          frag.appendChild(buildCueRow(cue, state.query, notesStore, () => {
+            if (state.starsOnly) flushDom(true);
+          }));
         }
       }
       list.appendChild(frag);
@@ -164,11 +171,7 @@
     let targetId = ch.cue_ids[0];
     for (let i = 0; i < ch.cue_ids.length; i += 1) {
       const pos = view.state.ids.indexOf(ch.cue_ids[i]);
-      if (pos !== -1) {
-        targetPos = pos;
-        targetId = ch.cue_ids[i];
-        break;
-      }
+      if (pos !== -1) { targetPos = pos; targetId = ch.cue_ids[i]; break; }
     }
     if (targetPos >= view.state.limit) {
       view.state.limit = targetPos + PAGE_SIZE;
@@ -184,9 +187,7 @@
     const searchInput = document.getElementById("search-input");
     if (searchInput) {
       const debounced = CA.search.debounce((val) => {
-        view.state.query = val;
-        view.state.limit = PAGE_SIZE;
-        view.flushDom(true);
+        view.state.query = val; view.state.limit = PAGE_SIZE; view.flushDom(true);
       }, 120);
       searchInput.addEventListener("input", (ev) => debounced(ev.target ? ev.target.value : ""));
     }
@@ -212,10 +213,7 @@
     }
     const moreBtn = document.getElementById("load-more-btn");
     if (moreBtn) {
-      moreBtn.addEventListener("click", () => {
-        view.state.limit += PAGE_SIZE;
-        view.flushDom(false);
-      });
+      moreBtn.addEventListener("click", () => { view.state.limit += PAGE_SIZE; view.flushDom(false); });
     }
   }
 
@@ -239,7 +237,7 @@
     bindToolbarControls(doc, view);
   }
 
-  CA.views = { appendHighlightedText, extractHighlightTerms };
+  CA.views = { appendHighlightedText, extractHighlightTerms, createTranscriptView };
   if (typeof document !== "undefined") {
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootstrap);
     else bootstrap();
