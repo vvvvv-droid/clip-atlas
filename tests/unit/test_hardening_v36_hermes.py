@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -287,15 +288,43 @@ def test_hermes_vps_allowlist_boundaries_and_external_circuit_breaker(
 
     # 4. Hermes VPS zero-trust boundary check passes on real repo & catches missing guards
     assert guard.check_hermes_vps_boundaries() == []
+    sync_path = ROOT / "scripts" / "guard_checks" / "repo_sync.py"
+    assert len(sync_path.read_text(encoding="utf-8").splitlines()) <= 260
     with tempfile.TemporaryDirectory() as fake_dir:
         fake_root = Path(fake_dir)
         (fake_root / "vps").mkdir()
-        (fake_root / "vps" / "run-nightly.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-        (fake_root / "vps" / "setup-vps.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+        for name in ("run-nightly.sh", "setup-vps.sh", "register-cron.sh"):
+            (fake_root / "vps" / name).write_text("#!/usr/bin/env bash\n", encoding="utf-8")
         vps_errs = guard.check_hermes_vps_boundaries(fake_root)
-        assert any("GH_TOKEN" in e for e in vps_errs)
-        assert any("Circuit breaker state" in e for e in vps_errs)
-        assert any("YAML profile generation" in e for e in vps_errs)
+        expected_tokens = [
+            "GH_TOKEN",
+            "Circuit breaker state",
+            "YAML profile generation",
+            "PAUSE_NIGHTLY",
+            "low-speed",
+            "BatchMode",
+            "NOTIFIED",
+            "S1_COMMITS",
+            "Escalation",
+            "multi-slot",
+        ]
+        for token in expected_tokens:
+            assert any(token in e for e in vps_errs), f"Missing contract error for {token}"
+    bash_bin = shutil.which("bash")
+    for sh_name in ("run-nightly.sh", "register-cron.sh", "setup-vps.sh"):
+        sh_path = ROOT / "vps" / sh_name
+        assert b"\r" not in sh_path.read_bytes(), sh_name
+        if bash_bin:
+            chk = subprocess.run(
+                [bash_bin, "-n", str(sh_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            assert chk.returncode == 0, chk.stderr
 
     # 5. External CLIP_ATLAS_ATTEMPTS_FILE isolates circuit breaker outside repo
     ext_attempts = tmp_path / "external" / "attempts.json"

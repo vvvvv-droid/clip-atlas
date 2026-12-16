@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # =============================================================================
-# clip-atlas v3.6 Zero-Trust Dual-Session Nightly Runner (VPS Hermes)
+# clip-atlas v3.6.1 Zero-Trust Dual-Session Nightly Runner (VPS Hermes)
 # Enforces physical context, credential & git isolation between:
 #   - Session 1 (DeepSeek): Bug hunting, TDD regression tests, surgical fixes
 #   - Session 2 (GLM):      Strictly read-only audit + cryptographic proof check
-# Plus external circuit-breaker state, full rollback, EXIT trap & Draft PR gate.
+# Plus kill switch, disk check, crash alerts, escalation PR & 14d branch prune.
 # =============================================================================
 
 export PATH="$HOME/.local/bin:$HOME/.hermes/bin:/usr/local/bin:/usr/bin:/bin:${PATH:-}"
@@ -39,6 +39,11 @@ if ! flock -n 9; then
   exit 0
 fi
 
+if [[ -f "${HOME}/.clip-atlas-logs/PAUSE_NIGHTLY" ]]; then
+  echo "[nightly] PAUSE_NIGHTLY detected. Skipping run."
+  exit 0
+fi
+
 cd "${REPO_DIR}"
 PY=".venv/bin/python"
 if [[ ! -x "${PY}" ]]; then
@@ -53,6 +58,7 @@ LOG_FILE=".nightly_runtime/run-${RUN_TS}.log"
 find .nightly_runtime -maxdepth 1 -name 'run-*.log' -type f | sort | head -n -30 | xargs -r rm -f || true
 exec > >(tee -a "${LOG_FILE}") 2>&1
 
+NOTIFIED=0
 send_notification() {
   local title="$1"
   local body="$2"
@@ -78,10 +84,24 @@ EOF
     curl -fsS --connect-timeout 10 --max-time 20 -X POST -H "Content-Type: application/json" \
       -d "${payload}" "${WEBHOOK_URL}" >/dev/null 2>&1 || echo "[notify] Webhook failed"
   fi
+  NOTIFIED=1
 }
 
 NEED_DEV_RESTORE=0
+BRANCH=""
 restore_clean_dev() {
+  local rc=$?
+  set +e
+  if [[ "${rc}" -ne 0 && "${NOTIFIED}" -eq 0 ]]; then
+    local tail_log="No log file available."
+    if [[ -n "${LOG_FILE:-}" && -f "${LOG_FILE}" ]]; then
+      tail_log="$(tail -n 15 "${LOG_FILE}" 2>/dev/null || echo 'Failed to read log tail.')"
+    fi
+    send_notification "[clip-atlas Nightly Crashed (rc=${rc})]" "Repo: ${REPO_DIR}
+Branch: ${BRANCH:-none}
+Last 15 log lines:
+${tail_log}"
+  fi
   chmod u+w .nightly_runtime/s1_guard.json .nightly_runtime/session1_proof.txt >/dev/null 2>&1 || true
   if [[ "${NEED_DEV_RESTORE}" -eq 1 ]]; then
     echo "[nightly] Self-healing working tree back to clean ${DEV_BRANCH}..."
@@ -89,11 +109,28 @@ restore_clean_dev() {
     git clean -fd -e .nightly_runtime -e .venv >/dev/null 2>&1 || true
     git checkout -f "${DEV_BRANCH}" >/dev/null 2>&1 || git checkout -f -b "${DEV_BRANCH}" "origin/${DEV_BRANCH}" >/dev/null 2>&1 || true
     git reset --hard "origin/${DEV_BRANCH}" >/dev/null 2>&1 || true
+    local now_ts cutoff_ts br br_ts
+    now_ts="$(date -u +%s)"
+    cutoff_ts=$((now_ts - 14 * 86400))
+    while IFS='|' read -r br br_ts; do
+      [[ -z "${br}" || "${br}" == "${BRANCH:-}" ]] && continue
+      if [[ "${br_ts}" =~ ^[0-9]+$ && "${br_ts}" -lt "${cutoff_ts}" ]]; then
+        git branch -D "${br}" >/dev/null 2>&1 || true
+      fi
+    done < <(git for-each-ref --format='%(refname:short)|%(committerdate:unix)' 'refs/heads/nightly/*' 2>/dev/null || true)
   fi
 }
 trap restore_clean_dev EXIT
 
 echo "=== [nightly] clip-atlas run ${RUN_TS} ==="
+
+# 0. Disk space pre-check (>= 1024 MB required for Playwright & logs)
+AVAIL_MB="$(df -Pm "${REPO_DIR}" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)"
+if [[ ! "${AVAIL_MB}" =~ ^[0-9]+$ || "${AVAIL_MB}" -lt 1024 ]]; then
+  echo "[nightly] Low disk space on ${REPO_DIR}: ${AVAIL_MB}MB (< 1024MB). Aborting."
+  send_notification "[clip-atlas Nightly Aborted: Low Disk]" "Available disk on ${REPO_DIR}: ${AVAIL_MB} MB (< 1024 MB threshold)."
+  exit 1
+fi
 
 # 1. Cleanliness check & idempotent UTC branch creation
 if [[ -n "$(git status --porcelain)" ]]; then
@@ -103,14 +140,23 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 git_remote() {
+  local ssh_cmd="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=15}"
   if [[ -n "${GH_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
-    GH_TOKEN="${GH_TOKEN}" git \
+    GH_TOKEN="${GH_TOKEN}" GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${ssh_cmd}" \
+      timeout -k 15 120 git \
+      -c http.lowSpeedLimit=1024 \
+      -c http.lowSpeedTime=30 \
       -c core.hooksPath=/dev/null \
       -c credential.helper= \
       -c credential.helper='!gh auth git-credential' \
       "$@"
   else
-    git -c core.hooksPath=/dev/null "$@"
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${ssh_cmd}" \
+      timeout -k 15 120 git \
+      -c http.lowSpeedLimit=1024 \
+      -c http.lowSpeedTime=30 \
+      -c core.hooksPath=/dev/null \
+      "$@"
   fi
 }
 
@@ -197,10 +243,14 @@ else
   jq -r '.proof // empty' .nightly_runtime/s1_guard.json > .nightly_runtime/session1_proof.txt
 fi
 
-# 4. Session 2: GLM (Zero-Trust Full-Repo Read-Only Auditor; ONLY docs/NIGHTLY_REPORT.md allowed)
+# 4. Session 2: GLM (Zero-Trust Full-Repo Read-Only Auditor; skip if S1 failed or 0 commits)
+S1_COMMITS="$(git rev-list --count "origin/${DEV_BRANCH}..HEAD" 2>/dev/null || echo 0)"
 S2_RC=0
 S2_VIOLATION=0
-if [[ "${S1_GIT_TAMPER}" -eq 0 ]]; then
+S2_RAN=0
+S2_STATUS="SKIPPED (guard_rc=${GUARD_RC}, commits=${S1_COMMITS}, tamper=${S1_GIT_TAMPER})"
+if [[ "${S1_GIT_TAMPER}" -eq 0 && "${GUARD_RC}" -eq 0 && "${S1_COMMITS}" -ge 1 ]]; then
+  S2_RAN=1
   echo "[nightly] Starting Session 2 (GLM Independent Read-Only Auditor)..."
   chmod a-w .nightly_runtime/s1_guard.json .nightly_runtime/session1_proof.txt >/dev/null 2>&1 || true
   repo_non_report_snapshot() {
@@ -238,12 +288,15 @@ if [[ "${S1_GIT_TAMPER}" -eq 0 ]]; then
     git reset --hard "${S2_PRE_HEAD}"
     git clean -fd -e .nightly_runtime -e .venv
   fi
+  S2_STATUS="rc=${S2_RC}, isolation=$([[ ${S2_VIOLATION} -eq 0 ]] && echo YES || echo VIOLATION)"
+else
+  echo "[nightly] Skipping Session 2 (GLM): ${S2_STATUS}"
 fi
 
 # 5. Commit NIGHTLY_REPORT.md (ONLY regular non-symlink file) and run final CI-nightly verification
 VERDICT="REJECT"
 PR_URL="none"
-if [[ "${S1_GIT_TAMPER}" -eq 0 && "${S2_VIOLATION}" -eq 0 && -f docs/NIGHTLY_REPORT.md && ! -L docs/NIGHTLY_REPORT.md ]]; then
+if [[ "${S2_RAN}" -eq 1 && "${S1_GIT_TAMPER}" -eq 0 && "${S2_VIOLATION}" -eq 0 && -f docs/NIGHTLY_REPORT.md && ! -L docs/NIGHTLY_REPORT.md ]]; then
   HAS_APPROVE=0
   HAS_REJECT=0
   if tr -d '\r' < docs/NIGHTLY_REPORT.md | grep -Eq '^[[:space:]]*([#*>_-][[:space:]]*)*(\*\*|`)?[[:space:]]*VERDICT:[[:space:]]*APPROVE[[:space:]]*(\*\*|`)?[[:space:]]*$'; then
@@ -263,7 +316,7 @@ fi
 
 FINAL_GUARD_OK=0
 COMMITS_AHEAD="$(git rev-list --count "origin/${DEV_BRANCH}..HEAD" 2>/dev/null || echo 0)"
-if [[ "${S1_GIT_TAMPER}" -eq 0 && "${GUARD_RC}" -eq 0 && "${S2_VIOLATION}" -eq 0 && "${VERDICT}" == "APPROVE" && "${COMMITS_AHEAD}" -ge 1 ]]; then
+if [[ "${S2_RAN}" -eq 1 && "${S1_GIT_TAMPER}" -eq 0 && "${GUARD_RC}" -eq 0 && "${S2_VIOLATION}" -eq 0 && "${VERDICT}" == "APPROVE" && "${COMMITS_AHEAD}" -ge 1 ]]; then
   if "${PY}" scripts/guard.py --mode ci-nightly --verify-proof docs/NIGHTLY_REPORT.md; then
     FINAL_GUARD_OK=1
   else
@@ -271,10 +324,25 @@ if [[ "${S1_GIT_TAMPER}" -eq 0 && "${GUARD_RC}" -eq 0 && "${S2_VIOLATION}" -eq 0
   fi
 fi
 
-# 6. Push branch & open Draft PR ONLY if fully approved, verified, and strictly nightly/*
+# Gather observability diagnostics for Morning Report & Escalation PR
+DIFF_STAT="$(git diff --shortstat "origin/${DEV_BRANCH}..HEAD" 2>/dev/null | sed 's/^[[:space:]]*//' || true)"
+[[ -z "${DIFF_STAT}" ]] && DIFF_STAT="0 files changed"
+
+GUARD_DIAG=""
+if [[ "${GUARD_RC}" -ne 0 && -s .nightly_runtime/s1_guard.json ]]; then
+  GUARD_DIAG="$(jq -r '(.errors // []) | join(" | ")' .nightly_runtime/s1_guard.json 2>/dev/null | tr '\n' ' ' | cut -c1-400 || true)"
+  [[ -z "${GUARD_DIAG}" ]] && GUARD_DIAG="guard exited rc=${GUARD_RC}"
+fi
+
+AUDIT_SNIPPET=""
+if [[ "${S2_RAN}" -eq 1 && -f docs/NIGHTLY_REPORT.md && ! -L docs/NIGHTLY_REPORT.md ]]; then
+  AUDIT_SNIPPET="$(tr -d '\r' < docs/NIGHTLY_REPORT.md | grep -v '^[[:space:]]*$' | head -n 6 | tr '\n' ' ' | cut -c1-400 || true)"
+fi
+
+# 6. Push branch & open Draft PR (approved nightly PR OR circuit-breaker Escalation Draft PR)
 if [[ "${FINAL_GUARD_OK}" -eq 1 ]] && [[ "${BRANCH}" == nightly/* ]]; then
   if git_remote push -u origin "HEAD:refs/heads/${BRANCH}"; then
-    PR_URL="$(GH_TOKEN="${GH_TOKEN:-}" gh pr create \
+    PR_URL="$(GH_TOKEN="${GH_TOKEN:-}" timeout -k 15 60 gh pr create \
       --draft \
       --base "${DEV_BRANCH}" \
       --head "${BRANCH}" \
@@ -285,15 +353,42 @@ if [[ "${FINAL_GUARD_OK}" -eq 1 ]] && [[ "${BRANCH}" == nightly/* ]]; then
     PR_URL="PUSH_FAILED"
     echo "[nightly] git push failed for ${BRANCH}."
   fi
+elif [[ "${CIRCUIT_TRIPPED}" -eq 1 && "${S1_GIT_TAMPER}" -eq 0 && "${COMMITS_AHEAD}" -ge 1 ]] && [[ "${BRANCH}" == nightly/* ]]; then
+  echo "[nightly] Escalating circuit-breaker failing tests to Draft PR (${BRANCH})..."
+  if git_remote push -u origin "HEAD:refs/heads/${BRANCH}"; then
+    ESC_BODY="**DO NOT MERGE — 3-Strike 熔断已回滚 \`src/\`，仅保留失败回归测试供白天复现排错。**
+
+- Branch: \`${BRANCH}\`
+- Diff Stat: \`${DIFF_STAT}\`
+- Guard Failure: ${GUARD_DIAG:-circuit breaker open (rc=5)}"
+    PR_URL="$(GH_TOKEN="${GH_TOKEN:-}" timeout -k 15 60 gh pr create \
+      --draft \
+      --base "${DEV_BRANCH}" \
+      --head "${BRANCH}" \
+      --title "[Escalation / Circuit Breaker ${UTC_DAY}] Failing regression tests (${BRANCH})" \
+      --body "${ESC_BODY}")" || PR_URL="ESCALATION_PR_CREATE_FAILED"
+    echo "[nightly] Escalation Draft PR opened: ${PR_URL}"
+  else
+    PR_URL="ESCALATION_PUSH_FAILED"
+    echo "[nightly] Escalation git push failed for ${BRANCH}."
+  fi
 else
   echo "[nightly] Blocking PR creation (guard_rc=${GUARD_RC}, dirty=${S1_DIRTY}, tamper=${S1_GIT_TAMPER}, commits=${COMMITS_AHEAD}, circuit=${CIRCUIT_TRIPPED}, s2_violation=${S2_VIOLATION}, verdict=${VERDICT})."
 fi
 
 SUMMARY="Branch: ${BRANCH}
 Session 1 (DeepSeek): rc=${S1_RC}, guard_rc=${GUARD_RC}, dirty=${S1_DIRTY}, git_tamper=${S1_GIT_TAMPER}, circuit_breaker=${CIRCUIT_TRIPPED}
-Session 2 (GLM): rc=${S2_RC}, isolation=$([[ ${S2_VIOLATION} -eq 0 ]] && echo YES || echo VIOLATION)
-Commits Ahead: ${COMMITS_AHEAD}
+Session 2 (GLM): ${S2_STATUS}
+Commits Ahead: ${COMMITS_AHEAD} | Diff Stat: ${DIFF_STAT}
 Final Verdict: ${VERDICT}
 Draft PR: ${PR_URL}"
+if [[ -n "${GUARD_DIAG}" ]]; then
+  SUMMARY="${SUMMARY}
+Guard Failure: ${GUARD_DIAG}"
+fi
+if [[ -n "${AUDIT_SNIPPET}" ]]; then
+  SUMMARY="${SUMMARY}
+Audit Snippet: ${AUDIT_SNIPPET}"
+fi
 
 send_notification "[clip-atlas Morning Report]" "${SUMMARY}"

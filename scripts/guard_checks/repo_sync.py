@@ -96,6 +96,21 @@ HERMES_VPS_CONTRACTS: tuple[tuple[str, str, str], ...] = (
     ),
     ("vps/setup-vps.sh", "json.dumps(", "YAML profile generation must escape values safely"),
     ("vps/setup-vps.sh", "umask 077", "Profile .env secret files must be created under umask 077"),
+    ("vps/run-nightly.sh", "PAUSE_NIGHTLY", "Missing PAUSE_NIGHTLY kill switch"),
+    ("vps/run-nightly.sh", "http.lowSpeedLimit=", "Missing Git HTTP low-speed timeout protection"),
+    ("vps/run-nightly.sh", "BatchMode=yes", "Missing non-interactive SSH BatchMode protection"),
+    ("vps/run-nightly.sh", "NOTIFIED=", "Missing crash notification guard state NOTIFIED"),
+    ("vps/run-nightly.sh", "S1_COMMITS=", "Missing S1_COMMITS gate to skip Session 2 on failure"),
+    (
+        "vps/run-nightly.sh",
+        "Escalation / Circuit Breaker",
+        "Missing circuit-breaker Escalation Draft PR channel",
+    ),
+    (
+        "vps/register-cron.sh",
+        "clip-atlas-v3-nightly:${SLOT}",
+        "Missing multi-slot cron tag isolation",
+    ),
 )
 
 
