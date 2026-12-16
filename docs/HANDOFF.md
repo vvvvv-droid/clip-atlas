@@ -29,4 +29,4 @@
 3. 如准备推进 M2（`sources/ytdlp.py` / `sources/rss.py`），由白天 Antigravity 在 `dev` 立项开发，夜间仅做纯离线缺陷排雷与边界回归加固。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=b360ce6 | code_tree=5242dca2e0ddfc9d | dirty=0 | mode=dev | utc=2026-12-16T12:30:00Z | tests=73 | branch_cov=100% | sig=d2bbbaab46bf901f
+GUARD_PROOF: sha=9801e53 | code_tree=913ba136ebef77c2 | dirty=0 | mode=dev | utc=2026-12-16T12:38:41Z | tests=73 | branch_cov=100% | sig=2c1770728c9340b9
