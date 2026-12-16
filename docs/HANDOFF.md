@@ -20,4 +20,4 @@
 2. 审查后续 `sources/` 扩展（Web/RSS 适配器）接入时的 `source_url` 协议白名单与 `audit_html` 离线隔离边界。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=c202f25 | code_tree=e4ef42eed7700c5f | dirty=0 | mode=dev | utc=2026-12-16T10:38:31Z | tests=53 | branch_cov=98% | sig=c95fce09f1241607
+GUARD_PROOF: sha=9a9fdf7 | code_tree=b18fb3d3a40303cb | dirty=0 | mode=dev | utc=2026-12-16T10:49:05Z | tests=57 | branch_cov=98% | sig=cf6cd133da8ead52
