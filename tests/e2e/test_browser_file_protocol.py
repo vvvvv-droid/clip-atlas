@@ -107,3 +107,59 @@ def test_file_protocol_zero_errors_xss_search_and_storage_fallback(tmp_path: Pat
         assert page3.locator("img[onerror]").count() == 0
         assert "</script><img" in page3.locator("#cue-list").inner_text()
         browser.close()
+
+
+def test_long_transcript_650_cues_incremental_pagination_and_chapter_jump(tmp_path: Path) -> None:
+    long_html = tmp_path / "long_650.html"
+    chapters = [
+        Chapter(
+            id=ch_idx,
+            title=f"Topic Block {ch_idx + 1}",
+            start_ms=ch_idx * 130_000,
+            end_ms=(ch_idx + 1) * 130_000,
+            cue_ids=list(range(ch_idx * 130, (ch_idx + 1) * 130)),
+        )
+        for ch_idx in range(5)
+    ]
+    cues = [
+        Cue(
+            id=i,
+            start_ms=i * 1000,
+            end_ms=i * 1000 + 800,
+            text_primary=f"第 {i} 条长视频字幕 AI视频检索测试",
+            chapter_id=i // 130,
+        )
+        for i in range(650)
+    ]
+    doc = AtlasDocument(
+        doc_id="1122334455667788",
+        title="Long 650 Cues E2E",
+        source_kind=SourceKind.LOCAL_AUDIO,
+        duration_ms=650_000,
+        chapters=chapters,
+        cues=cues,
+    )
+    render_html(doc, output_path=long_html)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(long_html.resolve().as_uri(), wait_until="domcontentloaded")
+
+        # Initial slice is 200 / 650; tag first DOM node to prove incremental append preserves it
+        assert page.locator(".cue-row").count() == 200
+        assert not page.locator("#load-more-btn").is_hidden()
+        page.evaluate("document.querySelector('.cue-row').dataset.keepAlive = 'yes'")
+
+        page.locator("#load-more-btn").click()
+        assert page.locator(".cue-row").count() == 400
+        assert page.evaluate("document.querySelector('.cue-row').dataset.keepAlive") == "yes"
+
+        # Clicking Chapter 5 (cue 520) auto-expands visible limit cleanly
+        page.locator(".chapter-item").nth(4).click()
+        assert page.locator(".cue-row").count() == 650
+        assert page.locator("#load-more-btn").is_hidden()
+        assert errors == []
+        browser.close()
