@@ -6,7 +6,7 @@
   let storageDegraded = false;
 
   function showDegradedBanner() {
-    if (storageDegraded) {
+    if (storageDegraded || typeof document === "undefined") {
       return;
     }
     storageDegraded = true;
@@ -36,6 +36,9 @@
   }
 
   function readEmbeddedNotes() {
+    if (typeof document === "undefined") {
+      return { stars: [] };
+    }
     const node = document.getElementById("atlas-user-notes");
     if (!node || !node.textContent) {
       return { stars: [] };
@@ -47,29 +50,40 @@
     }
   }
 
-  function createNotesStore(docId) {
-    const key = "clip_atlas::" + String(docId || "unknown") + "::notes";
-    let state = readEmbeddedNotes();
-
+  function readSavedNotes(key, fallbackState) {
+    let rawSaved = null;
     try {
-      const saved = window.localStorage.getItem(key);
-      if (saved) {
-        state = sanitizeNotesPayload(JSON.parse(saved));
+      if (typeof window === "undefined" || !window.localStorage) {
+        throw new Error("localStorage unavailable");
       }
+      rawSaved = window.localStorage.getItem(key);
     } catch (_err) {
       showDegradedBanner();
       const mem = memoryStore.get(key);
-      if (mem) {
-        state = sanitizeNotesPayload(mem);
-      }
+      return mem ? sanitizeNotesPayload(mem) : fallbackState;
     }
+    if (!rawSaved) {
+      return fallbackState;
+    }
+    try {
+      return sanitizeNotesPayload(JSON.parse(rawSaved));
+    } catch (_err) {
+      return fallbackState;
+    }
+  }
 
+  function createNotesStore(docId) {
+    const key = "clip_atlas::" + String(docId || "unknown") + "::notes";
+    const state = readSavedNotes(key, readEmbeddedNotes());
     const starSet = new Set(state.stars);
 
     function persist() {
       const payload = { stars: Array.from(starSet) };
       memoryStore.set(key, payload);
       try {
+        if (typeof window === "undefined" || !window.localStorage) {
+          throw new Error("localStorage unavailable");
+        }
         window.localStorage.setItem(key, JSON.stringify(payload));
       } catch (_err) {
         showDegradedBanner();
@@ -94,4 +108,8 @@
   }
 
   CA.notes = { createNotesStore, sanitizeNotesPayload };
-})(window.ClipAtlas = window.ClipAtlas || {});
+})(
+  typeof window !== "undefined"
+    ? (window.ClipAtlas = window.ClipAtlas || {})
+    : (globalThis.ClipAtlas = globalThis.ClipAtlas || {})
+);

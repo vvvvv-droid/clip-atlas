@@ -2,14 +2,11 @@
 # Installed into ~/.hermes/profiles/clip-atlas-glm/config.yaml
 
 model:
-  # Option A: Z.AI / ZhipuAI native Hermes provider (uses GLM_API_KEY)
+  # Default: Z.AI / ZhipuAI native Hermes provider (uses GLM_API_KEY / ZAI_API_KEY)
+  # When GLM_BASE_URL is set in ~/.clip-atlas-nightly.env (e.g. https://open.bigmodel.cn/api/paas/v4),
+  # setup-vps.sh automatically switches provider to "custom" and injects base_url.
   provider: "zai"
   default: "glm-4.7"
-
-  # Option B: China BigModel direct endpoint (uncomment & comment out Option A)
-  # provider: "custom"
-  # base_url: "https://open.bigmodel.cn/api/paas/v4"
-  # default: "glm-4.7"
 
 terminal:
   backend: "local"

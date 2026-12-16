@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # =============================================================================
-# clip-atlas v3.0 Deterministic Dual-Session Nightly Runner (VPS Hermes)
+# clip-atlas v3.2 Deterministic Dual-Session Nightly Runner (VPS Hermes)
 # Enforces physical context isolation between:
 #   - Session 1 (DeepSeek): Bug hunting, TDD regression tests, surgical fixes
 #   - Session 2 (GLM):      Strictly read-only audit + cryptographic proof check
-# Plus hard outer-shell rollback on 3-strike circuit breaker & Draft PR gating.
+# Plus self-healing EXIT trap, circuit-breaker rollback & Draft PR gating.
 # =============================================================================
 
 export PATH="$HOME/.local/bin:$HOME/.hermes/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
@@ -17,8 +17,10 @@ if [[ ! -f "${ENV_FILE}" ]]; then
   exit 1
 fi
 
+set -a
 # shellcheck disable=SC1090
 source "${ENV_FILE}"
+set +a
 
 : "${REPO_DIR:?REPO_DIR must be set in ${ENV_FILE}}"
 DEV_BRANCH="${DEV_BRANCH:-dev}"
@@ -68,6 +70,18 @@ send_notification() {
   fi
 }
 
+NEED_DEV_RESTORE=0
+restore_clean_dev() {
+  if [[ "${NEED_DEV_RESTORE}" -eq 1 ]]; then
+    echo "[nightly] Self-healing working tree back to clean ${DEV_BRANCH}..."
+    git reset --hard >/dev/null 2>&1 || true
+    git clean -fd -e .nightly_runtime -e .venv >/dev/null 2>&1 || true
+    git checkout -f "${DEV_BRANCH}" >/dev/null 2>&1 || git checkout -f -b "${DEV_BRANCH}" "origin/${DEV_BRANCH}" >/dev/null 2>&1 || true
+    git reset --hard "origin/${DEV_BRANCH}" >/dev/null 2>&1 || true
+  fi
+}
+trap restore_clean_dev EXIT
+
 echo "=== [nightly] clip-atlas run ${RUN_TS} ==="
 
 # 1. Cleanliness check & idempotent UTC branch creation
@@ -78,11 +92,14 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 git fetch origin "${DEV_BRANCH}"
+NEED_DEV_RESTORE=1
+
 BRANCH="nightly/${UTC_DAY}"
 REV=2
 while git show-ref --verify --quiet "refs/heads/${BRANCH}" || git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; do
   BRANCH="nightly/${UTC_DAY}-r${REV}"
   REV=$((REV + 1))
+</ul>
 done
 
 git checkout -b "${BRANCH}" "origin/${DEV_BRANCH}"
@@ -96,7 +113,7 @@ timeout "${SESSION1_TIMEOUT_SEC}" hermes --profile clip-atlas-deepseek chat -q "
   echo "[nightly] Session 1 exited non-zero"
 }
 
-# 3. Hard Deterministic Guard after Session 1 (outer shell enforces rollback on circuit breaker)
+# 3. Hard Deterministic Guard after Session 1 (outer shell enforces clean rollback)
 echo "[nightly] Running hard guard.py --mode nightly after Session 1..."
 set +e
 "${PY}" scripts/guard.py --mode nightly --json > .nightly_runtime/s1_guard.json
@@ -106,48 +123,67 @@ set -e
 CIRCUIT_TRIPPED=0
 if [[ "${GUARD_RC}" -eq 5 ]]; then
   CIRCUIT_TRIPPED=1
-  echo "[nightly] CIRCUIT BREAKER OPEN (rc=5) — outer runner rolling back src/ while keeping tests/!"
-  git checkout "origin/${DEV_BRANCH}" -- src/ || true
+  echo "[nightly] CIRCUIT BREAKER OPEN (rc=5) — rolling back src/ & Red Zone to origin/${DEV_BRANCH} while keeping committed tests/!"
+  git checkout "origin/${DEV_BRANCH}" -- src/ scripts/ vps/ skills/ .github/ AGENTS.md pyproject.toml .gitattributes .editorconfig .gitignore docs/SPEC.md docs/TASKS.md docs/HANDOFF.md docs/GUARD_AND_SETUP.md || true
+  git clean -fd -- src/ scripts/ vps/ skills/ .github/ || true
+  git checkout -- tests/ docs/ || true
+  git clean -fd -e .nightly_runtime -e .venv || true
+  if [[ -n "$(git status --porcelain)" ]]; then
+    git commit -m "chore(nightly): circuit-breaker rollback of src/ on ${BRANCH}" || git reset --hard
+  fi
 elif [[ "${GUARD_RC}" -ne 0 ]]; then
-  echo "[nightly] Session 1 guard failed (rc=${GUARD_RC}). Rolling back uncommitted src/ edits."
-  git checkout -- src/ || true
+  echo "[nightly] Session 1 guard failed (rc=${GUARD_RC}). Cleaning uncommitted edits."
+  git reset --hard HEAD || true
+  git clean -fd -e .nightly_runtime -e .venv || true
 else
   jq -r '.proof // empty' .nightly_runtime/s1_guard.json > .nightly_runtime/session1_proof.txt
 fi
 
-# 4. Session 2: GLM (Physically Isolated Read-Only Auditor)
+# 4. Session 2: GLM (Zero-Trust Full-Repo Read-Only Auditor; ONLY docs/NIGHTLY_REPORT.md allowed)
 echo "[nightly] Starting Session 2 (GLM Independent Read-Only Auditor)..."
-S2_WATCH_PATHS=(src/ tests/ scripts/ vps/ skills/)
-S2_PRE_SNAPSHOT="$({ git status --porcelain -- "${S2_WATCH_PATHS[@]}"; git diff -- "${S2_WATCH_PATHS[@]}"; } | sha256sum | awk '{print $1}')"
+repo_non_report_snapshot() {
+  {
+    git status --porcelain -- . ':!docs/NIGHTLY_REPORT.md'
+    git diff HEAD -- . ':!docs/NIGHTLY_REPORT.md'
+  } | sha256sum | awk '{print $1}'
+}
+S2_PRE_SNAPSHOT="$(repo_non_report_snapshot)"
 S2_PRE_HEAD="$(git rev-parse HEAD)"
 
-S2_PROMPT="Use the clip-atlas-nightly-auditor skill. You are STRICTLY READ-ONLY on src/ and tests/. Inspect git diff origin/${DEV_BRANCH}, docs/SPEC.md, .nightly_runtime/session1_proof.txt, .nightly_runtime/s1_guard.json, and .nightly_runtime/session1_notes.md. Write docs/NIGHTLY_REPORT.md with exact GUARD_PROOF, all 5 audit items with file:line evidence, and explicit 'VERDICT: APPROVE' or 'VERDICT: REJECT'. Verify with '${PY} scripts/guard.py --verify-proof docs/NIGHTLY_REPORT.md'."
+S2_PROMPT="Use the clip-atlas-nightly-auditor skill. You are STRICTLY READ-ONLY on the entire repository EXCEPT docs/NIGHTLY_REPORT.md. Inspect git diff origin/${DEV_BRANCH}, docs/SPEC.md, .nightly_runtime/session1_proof.txt, .nightly_runtime/s1_guard.json, and .nightly_runtime/session1_notes.md. Write docs/NIGHTLY_REPORT.md with exact GUARD_PROOF, all 5 audit items with file:line evidence, and explicit 'VERDICT: APPROVE' or 'VERDICT: REJECT'. Verify with '${PY} scripts/guard.py --verify-proof docs/NIGHTLY_REPORT.md'."
 
 timeout "${SESSION2_TIMEOUT_SEC}" hermes --profile clip-atlas-glm chat -q "${S2_PROMPT}" --yolo || {
   echo "[nightly] Session 2 exited non-zero"
 }
 
-# Mechanically verify Session 2 did NOT touch tracked or untracked files under watched paths
-S2_POST_SNAPSHOT="$({ git status --porcelain -- "${S2_WATCH_PATHS[@]}"; git diff -- "${S2_WATCH_PATHS[@]}"; } | sha256sum | awk '{print $1}')"
+S2_POST_SNAPSHOT="$(repo_non_report_snapshot)"
 S2_POST_HEAD="$(git rev-parse HEAD)"
 S2_VIOLATION=0
 if [[ "${S2_PRE_SNAPSHOT}" != "${S2_POST_SNAPSHOT}" || "${S2_PRE_HEAD}" != "${S2_POST_HEAD}" ]]; then
   S2_VIOLATION=1
-  echo "[nightly] ISOLATION VIOLATION: Session 2 (GLM) attempted to modify code/commits! Reverting."
+  echo "[nightly] ISOLATION VIOLATION: Session 2 (GLM) modified files outside docs/NIGHTLY_REPORT.md! Reverting."
   git reset --hard "${S2_PRE_HEAD}"
-  git clean -fd -- "${S2_WATCH_PATHS[@]}"
+  git clean -fd -e .nightly_runtime -e .venv
 fi
 
-# 5. Commit NIGHTLY_REPORT.md (if present) and run final CI-nightly verification
+# 5. Commit NIGHTLY_REPORT.md (ONLY that file) and run final CI-nightly verification
 VERDICT="REJECT"
 PR_URL="none"
 if [[ "${S2_VIOLATION}" -eq 0 && -f docs/NIGHTLY_REPORT.md ]]; then
-  if grep -q "VERDICT: APPROVE" docs/NIGHTLY_REPORT.md; then
+  HAS_APPROVE=0
+  HAS_REJECT=0
+  if grep -Eq '^[[:space:]]*(\*\*|-)?[[:space:]]*VERDICT:[[:space:]]*APPROVE[[:space:]]*(\*\*)?[[:space:]]*$' docs/NIGHTLY_REPORT.md; then
+    HAS_APPROVE=1
+  fi
+  if grep -Eq '^[[:space:]]*(\*\*|-)?[[:space:]]*VERDICT:[[:space:]]*REJECT[[:space:]]*(\*\*)?[[:space:]]*$' docs/NIGHTLY_REPORT.md; then
+    HAS_REJECT=1
+  fi
+  if [[ "${HAS_APPROVE}" -eq 1 && "${HAS_REJECT}" -eq 0 ]]; then
     VERDICT="APPROVE"
   fi
   if [[ -n "$(git status --porcelain -- docs/NIGHTLY_REPORT.md)" ]]; then
     git add docs/NIGHTLY_REPORT.md
-    git commit -m "docs(nightly): independent GLM audit report (${BRANCH})"
+    git commit --only docs/NIGHTLY_REPORT.md -m "docs(nightly): independent GLM audit report (${BRANCH})"
   fi
 fi
 
@@ -174,9 +210,6 @@ else
   echo "[nightly] Blocking PR creation (guard_rc=${GUARD_RC}, circuit=${CIRCUIT_TRIPPED}, s2_violation=${S2_VIOLATION}, verdict=${VERDICT})."
 fi
 
-# Return to clean dev branch for next run
-git checkout "${DEV_BRANCH}" 2>/dev/null || git checkout -b "${DEV_BRANCH}" "origin/${DEV_BRANCH}"
-
 SUMMARY="Branch: ${BRANCH}
 Session 1 (DeepSeek) Guard RC: ${GUARD_RC} (circuit_breaker=${CIRCUIT_TRIPPED})
 Session 2 (GLM) Isolation OK: $([[ ${S2_VIOLATION} -eq 0 ]] && echo YES || echo VIOLATION)
@@ -184,4 +217,3 @@ Final Verdict: ${VERDICT}
 Draft PR: ${PR_URL}"
 
 send_notification "[clip-atlas Morning Report]" "${SUMMARY}"
-echo "=== [nightly] Completed at $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
