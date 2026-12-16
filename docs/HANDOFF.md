@@ -13,6 +13,7 @@
      - 新增 `style.css <= 350` 行上限与 `scripts/guard.py` 自身 `tokenize` 注释反作弊 + AST 安全自检。
   4. **宪法与技能同步**: `AGENTS.md`、`skills/*/SKILL.md`、`vps/*.sh` 全量对齐 v3.4。
   5. **永久回归沉淀**: 新增 `tests/unit/test_hardening_v34.py`，单元测试增至 53 项（分支覆盖率 98%）。
+  6. **本地架构收口 ADR (`scripts/guard.py`, `scripts/guard_checks/*`, `pyproject.toml`, `AGENTS.md`, `tests/unit/test_schema_snapshot_and_guard_split.py`)**: 将 `scripts/guard.py` 拆分为薄入口与 `scripts/guard_checks/{__init__,py_arch,py_safety,frontend,git_ops,proof}.py`（全模块 ≤ 350 行且保留顶层重导出），将 `CODE_TREE_TARGETS` 升级为 `"scripts"`、`RED_ZONE_PREFIXES` 新增 `"scripts/"`、`mypy` 覆盖全 `scripts`，并新增 `AtlasDocument.model_json_schema()` 快照契约与门禁拆分守护测试（同步固化三不原则）。
 
 ## 下一轮夜间审计焦点
 1. 在含 Playwright Chromium 的环境中执行 `tests/e2e/test_browser_file_protocol.py` 全量真实浏览器交互回归。

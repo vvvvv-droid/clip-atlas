@@ -32,7 +32,7 @@
 
 ### 强制分支与零死锁凭证规则（v3.0 核心升级）
 
-1. **零死锁 `code_tree` 凭证**：`GUARD_PROOF` 绑定 `code_tree = sha256(HEAD:src + HEAD:tests + HEAD:pyproject.toml + HEAD:scripts/guard.py)` 与签名 `sig`。因此将 `GUARD_PROOF` 写入 `docs/HANDOFF.md` 或 `docs/NIGHTLY_REPORT.md` 后再提交文档 commit，**绝不会破坏 `code_tree` 一致性**，彻底消灭 v2.3 的“提交报告即失效”死锁！
+1. **零死锁 `code_tree` 凭证**：`GUARD_PROOF` 绑定 `code_tree = sha256(HEAD:src + HEAD:tests + HEAD:pyproject.toml + HEAD:scripts)` 与签名 `sig`。因此将 `GUARD_PROOF` 写入 `docs/HANDOFF.md` 或 `docs/NIGHTLY_REPORT.md` 后再提交文档 commit，**绝不会破坏 `code_tree` 一致性**，彻底消灭 v2.3 的“提交报告即失效”死锁！
 2. **机检验真替代肉眼核对**：交接与 CI 统一调用 `python scripts/guard.py --verify-proof <doc>` 验证 `dirty=0`、`sig` 签名与当前 `code_tree` 完全一致。
 3. **物理读写隔离（外层脚本硬执法）**：`vps/run-nightly.sh` 在 Session 2（GLM）前后计算 `src/` 与 `tests/` 哈希及 `HEAD`；一旦 GLM 越权修改代码，脚本直接 `git reset --hard` 并判 `REJECT`。
 
@@ -43,7 +43,7 @@
 ### 【红区】夜间绝对禁写；白天修改须在 `docs/HANDOFF.md` 登记 1 句 ADR
 
 - `AGENTS.md`、`pyproject.toml`、`.gitattributes`、`.editorconfig`、`.gitignore`
-- `scripts/guard.py`、`scripts/pre-push.sh`、`docs/SPEC.md`、`docs/TASKS.md`、`docs/HANDOFF.md`、`docs/GUARD_AND_SETUP.md`
+- `scripts/**`、`docs/SPEC.md`、`docs/TASKS.md`、`docs/HANDOFF.md`、`docs/GUARD_AND_SETUP.md`
 - `src/clip_atlas/schema.py`、`src/clip_atlas/errors.py`、`src/clip_atlas/render/templates/style.css`
 - `.github/workflows/**`、`vps/**`、`skills/**`
 - `tests/fixtures/` 中**已存在**的黄金夹具与 Schema 快照（夜间只许新增，禁改禁删）
@@ -64,9 +64,10 @@
 ## 3. 代码风格与架构铁律
 
 1. **四层绝对隔离与门面约束（AST 机械强制，含动态导入）**：`sources/` → `ingest/` → `analyze/` → `render/` 严禁任何静态、相对或动态（`importlib.import_module` / `__import__`）跨层或向上导入；`pipeline.py` 与 `cli.py` 仅允许通过各层 `__init__.__all__` 门面导入且禁止函数内懒加载 `import`；层间通信仅通过 `schema.py`。
-2. **Python 复杂度与全仓静态类型**：普通模块 ≤ 350 行，`cli.py` ≤ 120 行，函数 ≤ 60 行（测试文件 ≤ 400 行、测试函数 ≤ 85 行）；Ruff `C90 ≤ 10`、`PLR0913 ≤ 5`、`PLR0915 ≤ 50`、`PLR0912 ≤ 12`、`PTH` 禁 `os.path`、`S602` 禁 `shell=True`、`T20` 禁业务层 `print()`；全仓（`src` + `tests` + `scripts/guard.py`）强制 `mypy --strict` + 零 `Any` + 分支覆盖率 ≥ 93%。
+2. **Python 复杂度与全仓静态类型**：普通模块 ≤ 350 行（含 `scripts/**/*.py`），`cli.py` ≤ 120 行，函数 ≤ 60 行（测试文件 ≤ 400 行、测试函数 ≤ 85 行）；Ruff `C90 ≤ 10`、`PLR0913 ≤ 5`、`PLR0915 ≤ 50`、`PLR0912 ≤ 12`、`PTH` 禁 `os.path`、`S602` 禁 `shell=True`、`T20` 禁业务层 `print()`；全仓（`src` + `tests` + `scripts`）强制 `mypy --strict` + 零 `Any` + 分支覆盖率 ≥ 93%。
 3. **跨平台、Shell LF 与 FFmpeg 9.0+**：全仓 UTF-8 + LF（`.sh` 严禁 `\r` CRLF 并经 `bash -n` 校验）；所有外部调用必须使用 `subprocess.run([...], encoding="utf-8", errors="replace", timeout=...)`（AST 强检）；抽帧默认 `-fps_mode vfr`（仅 FFmpeg < 5.1 回退 `-vsync vfr`）。
 4. **前端零 XSS、Browser/Node 同构与 `file://` 韧性**：5 个微模块（`fingerprint` → `search` → `player` → `notes` → `views`，各 ≤ 250 行，单函数 ≤ 60 行）以 `"use strict";` + 同构 IIFE（同时兼容 `window.ClipAtlas` 与 `globalThis.ClipAtlas`）导出；严禁 `innerHTML` / `outerHTML` / `srcdoc` / `insertAdjacentHTML` / `createContextualFragment` / `document.write` / `eval` / `Function` / `DOMParser` / 字符串 `setTimeout` / `.on*=` / `setAttribute("on...")` / `javascript:` URI / `crypto.subtle` / `var` / `==` / `console.log`。
+5. **三不防屎山铁律**：(a) 不得跨文件复制常量或工具函数（共享常量统一进 `schema.py`，同层复盘抽公共 helper）；(b) 不得留下未被 `src/` 引用的新模块或未在 `base.html`/`CA.*` 注册的前端导出；(c) 任何 `guard.py` 规则升级必须与适配代码在同一个 commit 提交，本地全绿后再一次性推送 `dev`，并用 PR 同步 `main`。
 
 ---
 

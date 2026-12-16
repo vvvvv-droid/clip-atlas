@@ -52,7 +52,8 @@ max-statements = 50
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101", "PLR2004"]
-"scripts/guard.py" = ["T201"]
+"scripts/guard.py" = ["T201", "E402"]
+"scripts/guard_checks/*.py" = ["T201"]
 "src/clip_atlas/cli.py" = ["T201"]
 
 [tool.mypy]
