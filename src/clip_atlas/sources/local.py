@@ -17,6 +17,7 @@ FNV_MASK = 0xFFFFFFFFFFFFFFFF
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac", ".opus", ".wma"}
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".ts"}
 SUBTITLE_EXTS = (".srt", ".vtt", ".ass", ".ssa")
+STEM_SEPARATORS = (".", "_", "-")
 
 
 def _fnv1a_update(h: int, data: bytes) -> int:
@@ -56,6 +57,12 @@ def compute_file_fingerprint(media_path: Path) -> MediaFingerprint:
     return MediaFingerprint(file_size=file_size, edge_fnv1a_hex=hex_digest)
 
 
+def _matches_media_stem(sub_stem: str, media_stem: str) -> bool:
+    if sub_stem == media_stem:
+        return True
+    return any(sub_stem.startswith(f"{media_stem}{sep}") for sep in STEM_SEPARATORS)
+
+
 def _discover_sibling_subtitles(media_path: Path) -> list[Path]:
     found: list[Path] = []
     stem = media_path.stem
@@ -67,7 +74,11 @@ def _discover_sibling_subtitles(media_path: Path) -> list[Path]:
     if found:
         return found
     for item in sorted(parent.iterdir()):
-        if item.is_file() and item.suffix.lower() in SUBTITLE_EXTS and item.stem.startswith(stem):
+        if (
+            item.is_file()
+            and item.suffix.lower() in SUBTITLE_EXTS
+            and _matches_media_stem(item.stem, stem)
+        ):
             found.append(item)
     return found
 

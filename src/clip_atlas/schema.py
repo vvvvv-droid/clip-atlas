@@ -156,6 +156,8 @@ class AtlasDocument(BaseModel):
 
     def _validate_child_chapter_refs(self, chapter_ids: set[int]) -> None:
         if not chapter_ids:
+            if self.cues or self.keyframes:
+                raise ValueError("Cues or keyframes cannot exist when chapters list is empty")
             return
         for cue in self.cues:
             if cue.chapter_id not in chapter_ids:
@@ -164,6 +166,20 @@ class AtlasDocument(BaseModel):
             if kf.chapter_id not in chapter_ids:
                 raise ValueError(f"Keyframe {kf.id} references missing chapter_id={kf.chapter_id}")
 
+    def _validate_monotonic_order(self) -> None:
+        for prev_ch, curr_ch in zip(self.chapters, self.chapters[1:], strict=False):
+            if curr_ch.start_ms < prev_ch.start_ms:
+                raise ValueError(
+                    f"Non-monotonic chapters: {curr_ch.id} ({curr_ch.start_ms}ms) < "
+                    f"{prev_ch.id} ({prev_ch.start_ms}ms)"
+                )
+        for prev_kf, curr_kf in zip(self.keyframes, self.keyframes[1:], strict=False):
+            if curr_kf.timestamp_ms < prev_kf.timestamp_ms:
+                raise ValueError(
+                    f"Non-monotonic keyframes: {curr_kf.id} ({curr_kf.timestamp_ms}ms) < "
+                    f"{prev_kf.id} ({prev_kf.timestamp_ms}ms)"
+                )
+
     @model_validator(mode="after")
     def check_referential_integrity(self) -> AtlasDocument:
         chapter_ids = _ensure_unique_ids([ch.id for ch in self.chapters], "chapter")
@@ -171,6 +187,7 @@ class AtlasDocument(BaseModel):
         keyframe_ids = _ensure_unique_ids([kf.id for kf in self.keyframes], "keyframe")
         self._validate_chapter_refs(keyframe_ids, cue_ids)
         self._validate_child_chapter_refs(chapter_ids)
+        self._validate_monotonic_order()
         return self
 
 
