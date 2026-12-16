@@ -86,12 +86,14 @@ def test_backend_v36_edge_cases_and_overhead_budget(tmp_path: Path) -> None:
     tpl_bytes = sum(p.stat().st_size for p in TEMPLATES_DIR.rglob("*") if p.is_file())
     assert tpl_bytes < TEMPLATE_OVERHEAD_ESTIMATE
 
-    # 6. cli._probe_tool survives TimeoutExpired / OSError cleanly
+    # 6. cli._probe_tool survives TimeoutExpired / OSError and missing binary cleanly
     with (
         patch("clip_atlas.cli.shutil.which", return_value="/usr/bin/fake"),
         patch("clip_atlas.cli.subprocess.run", side_effect=OSError("boom")),
     ):
         assert _probe_tool("fake") == "ERROR"
+    with patch("clip_atlas.cli.shutil.which", return_value=None):
+        assert _probe_tool("definitely-missing-tool") == "MISSING"
 
     # 7. attached_pic cover art skipped & identical dual sibling tracks deduplicated (M6/M7)
     has_vid, fps = _extract_video_fps(
