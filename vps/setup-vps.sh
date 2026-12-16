@@ -2,14 +2,13 @@
 set -euo pipefail
 
 # =============================================================================
-# clip-atlas v3.0 VPS Bootstrap (Ubuntu/Debian)
+# clip-atlas v3.2 VPS Bootstrap (Ubuntu/Debian)
 # Installs: git, curl, jq, ffmpeg, Node 22, gh CLI, Python venv + Playwright,
 #           Hermes Agent + isolated DeepSeek (Session 1) & GLM (Session 2) profiles
 # =============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-SHARED_SKILLS_DIR="${REPO_ROOT}/skills"
 ENV_FILE="${1:-$HOME/.clip-atlas-nightly.env}"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
@@ -20,14 +19,19 @@ if [[ ! -f "${ENV_FILE}" ]]; then
   exit 1
 fi
 
+set -a
 # shellcheck disable=SC1090
 source "${ENV_FILE}"
+set +a
+
+TARGET_REPO="${REPO_DIR:-${REPO_ROOT}}"
+SHARED_SKILLS_DIR="${TARGET_REPO}/skills"
 
 # 1. Core system packages + FFmpeg
 sudo apt-get update -y
 sudo apt-get install -y git curl jq ffmpeg python3 python3-venv python3-pip
 
-# 2. Node.js >= 20 (required by guard.py node --check & cross-lang FNV-1a tests)
+# 2. Node.js >= 20 (required by guard.py & cross-lang FNV-1a tests)
 if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 20 ]]; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
   sudo apt-get install -y nodejs
@@ -49,7 +53,6 @@ if ! command -v hermes >/dev/null 2>&1; then
 fi
 
 # 5. Python virtualenv + clip-atlas dependencies + Playwright Chromium
-TARGET_REPO="${REPO_DIR:-${REPO_ROOT}}"
 if [[ -d "${TARGET_REPO}" ]]; then
   cd "${TARGET_REPO}"
   if [[ ! -d .venv ]]; then
@@ -60,30 +63,52 @@ if [[ -d "${TARGET_REPO}" ]]; then
   .venv/bin/playwright install chromium --with-deps
 fi
 
-# 6. Provision physically isolated Hermes profiles
+# 6. Provision physically isolated Hermes profiles safely via Python (zero sed injection)
 DEEPSEEK_DIR="$HOME/.hermes/profiles/clip-atlas-deepseek"
 GLM_DIR="$HOME/.hermes/profiles/clip-atlas-glm"
 mkdir -p "${DEEPSEEK_DIR}" "${GLM_DIR}"
 
-sed "s|__SHARED_SKILLS_DIR__|${SHARED_SKILLS_DIR}|g" "${SCRIPT_DIR}/profile-deepseek-fixer.config.yaml" > "${DEEPSEEK_DIR}/config.yaml"
-if [[ -n "${DEEPSEEK_MODEL:-}" ]]; then
-  sed -i "s|default: \"deepseek-reasoner\"|default: \"${DEEPSEEK_MODEL}\"|g" "${DEEPSEEK_DIR}/config.yaml"
-fi
-if [[ -n "${DEEPSEEK_BASE_URL:-}" ]]; then
-  sed -i "s|base_url: \"https://api.deepseek.com/v1\"|base_url: \"${DEEPSEEK_BASE_URL}\"|g" "${DEEPSEEK_DIR}/config.yaml"
-fi
+python3 - "${SCRIPT_DIR}" "${SHARED_SKILLS_DIR}" "${DEEPSEEK_DIR}" "${GLM_DIR}" <<'PY'
+import os
+import sys
+from pathlib import Path
+
+script_dir = Path(sys.argv[1])
+skills_dir = sys.argv[2]
+ds_dir = Path(sys.argv[3])
+glm_dir = Path(sys.argv[4])
+
+ds_tpl = (script_dir / "profile-deepseek-fixer.config.yaml").read_text(encoding="utf-8")
+ds_tpl = ds_tpl.replace("__SHARED_SKILLS_DIR__", skills_dir)
+if os.environ.get("DEEPSEEK_MODEL"):
+    ds_tpl = ds_tpl.replace('default: "deepseek-reasoner"', f'default: "{os.environ["DEEPSEEK_MODEL"]}"')
+if os.environ.get("DEEPSEEK_BASE_URL"):
+    ds_tpl = ds_tpl.replace('base_url: "https://api.deepseek.com/v1"', f'base_url: "{os.environ["DEEPSEEK_BASE_URL"]}"')
+(ds_dir / "config.yaml").write_text(ds_tpl, encoding="utf-8")
+
+glm_tpl = (script_dir / "profile-glm-auditor.config.yaml").read_text(encoding="utf-8")
+glm_tpl = glm_tpl.replace("__SHARED_SKILLS_DIR__", skills_dir)
+glm_model = os.environ.get("GLM_MODEL") or "glm-4.7"
+glm_base = (os.environ.get("GLM_BASE_URL") or "").strip()
+glm_provider = (os.environ.get("GLM_PROVIDER") or ("custom" if glm_base else "zai")).strip()
+if glm_base:
+    model_block = f'  provider: "{glm_provider}"\n  base_url: "{glm_base}"\n  default: "{glm_model}"'
+else:
+    model_block = f'  provider: "{glm_provider}"\n  default: "{glm_model}"'
+glm_tpl = glm_tpl.replace('  provider: "zai"\n  default: "glm-4.7"', model_block)
+(glm_dir / "config.yaml").write_text(glm_tpl, encoding="utf-8")
+PY
+
 cat > "${DEEPSEEK_DIR}/.env" <<EOF
 OPENAI_API_KEY=${DEEPSEEK_API_KEY:-}
 DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
 EOF
 chmod 600 "${DEEPSEEK_DIR}/.env"
 
-sed "s|__SHARED_SKILLS_DIR__|${SHARED_SKILLS_DIR}|g" "${SCRIPT_DIR}/profile-glm-auditor.config.yaml" > "${GLM_DIR}/config.yaml"
-if [[ -n "${GLM_MODEL:-}" ]]; then
-  sed -i "s|default: \"glm-4.7\"|default: \"${GLM_MODEL}\"|g" "${GLM_DIR}/config.yaml"
-fi
 cat > "${GLM_DIR}/.env" <<EOF
 GLM_API_KEY=${GLM_API_KEY:-}
+ZAI_API_KEY=${GLM_API_KEY:-}
+ZHIPUAI_API_KEY=${GLM_API_KEY:-}
 OPENAI_API_KEY=${GLM_API_KEY:-}
 EOF
 chmod 600 "${GLM_DIR}/.env"
