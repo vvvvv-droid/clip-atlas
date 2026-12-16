@@ -64,7 +64,7 @@ disallow_any_explicit = true
 plugins = ["pydantic.mypy"]
 
 # Mypy 2.x flags synthesized BaseModel @dataclass_transform Any on subclasses.
-# Explicit `Any` in schema.py is still strictly forbidden by AST in scripts/guard.py.
+# Explicit `Any` in schema.py is still strictly forbidden by AST in scripts/guard_checks/.
 [[tool.mypy.overrides]]
 module = ["clip_atlas.schema"]
 disallow_any_explicit = false

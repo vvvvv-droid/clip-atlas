@@ -17,6 +17,7 @@ COSINE_VALLEY_THRESHOLD = 0.15
 MIN_CHAPTER_CUES = 2
 WORD_RE = re.compile(r"[a-z0-9]{2,}")
 CJK_RUN_RE = re.compile(f"[{CJK_CHAR_RANGE}]+")
+GENERIC_CHAPTER_RE = re.compile(r"^(?:chapter|section)\s*\d+$", re.IGNORECASE)
 
 
 def _tokenize_text(text: str) -> Counter[str]:
@@ -141,10 +142,13 @@ def _segment_from_embedded(parsed: ParsedMedia) -> tuple[list[Chapter], list[Cue
     for idx, raw in enumerate(raw_chapters):
         cids = buckets[idx]
         ch_cues = [cue_map[cid] for cid in cids]
+        raw_title = raw.title.strip()
+        is_generic = bool(ch_cues) and bool(GENERIC_CHAPTER_RE.match(raw_title))
+        title = raw_title if raw_title and not is_generic else _derive_chapter_title(ch_cues, idx)
         chapters.append(
             Chapter(
                 id=idx,
-                title=raw.title.strip() or _derive_chapter_title(ch_cues, idx),
+                title=title,
                 start_ms=raw.start_ms,
                 end_ms=raw.end_ms,
                 summary=_derive_summary(ch_cues),

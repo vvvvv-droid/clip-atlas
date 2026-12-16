@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ATTEMPTS_FILE = ROOT / ".nightly_attempts.json"
+HANDOFF_DOC = "docs/HANDOFF.md"
 
 RED_ZONE_FILES = {
     "AGENTS.md",
@@ -12,18 +13,26 @@ RED_ZONE_FILES = {
     ".gitattributes",
     ".editorconfig",
     ".gitignore",
+    "scripts/guard.py",
+    "scripts/pre-push.sh",
     "docs/SPEC.md",
     "docs/TASKS.md",
-    "docs/HANDOFF.md",
+    HANDOFF_DOC,
     "docs/GUARD_AND_SETUP.md",
     "src/clip_atlas/schema.py",
     "src/clip_atlas/errors.py",
     "src/clip_atlas/render/templates/style.css",
 }
 RED_ZONE_PREFIXES = (".github/workflows/", "vps/", "skills/", "scripts/")
+LAYERS = {"sources", "ingest", "analyze", "render"}
+ORCHESTRATORS = {"pipeline", "cli"}
+CORE_ISOLATED_MODULES = {"schema.py", "errors.py"}
+FORBIDDEN_CORE_IMPORTS = LAYERS | ORCHESTRATORS
+FORBIDDEN_LAYER_UPWARD_IMPORTS = LAYERS | ORCHESTRATORS
 CODE_TREE_TARGETS = ("src", "tests", "pyproject.toml", "scripts")
 
 MAX_PY_LINES = 350
+MAX_GUARD_MODULE_LINES = 260
 MAX_TEST_PY_LINES = 400
 MAX_CLI_LINES = 120
 MAX_FUNC_LINES = 60

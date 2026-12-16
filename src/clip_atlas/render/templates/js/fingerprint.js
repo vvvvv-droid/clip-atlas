@@ -5,12 +5,12 @@
   const EDGE_CHUNK_BYTES = 262144;
   const FNV_OFFSET = 0xcbf29ce484222325n;
   const FNV_PRIME = 0x100000001b3n;
-  const FNV_MASK = 0xffffffffffffffffn;
+  const BYTE_BIGINTS = Array.from({ length: 256 }, (_v, idx) => BigInt(idx));
 
   function fnv1aUpdate(hash, bytes) {
     let h = hash;
     for (let i = 0; i < bytes.length; i += 1) {
-      h = ((h ^ BigInt(bytes[i])) * FNV_PRIME) & FNV_MASK;
+      h = BigInt.asUintN(64, (h ^ BYTE_BIGINTS[bytes[i]]) * FNV_PRIME);
     }
     return h;
   }

@@ -70,7 +70,7 @@
   - 单文件 HTML 总上限 **2,500,000 bytes**；
   - 先计算文本、字幕 JSON、CSS/JS 模板固定开销 `overhead_bytes`，动态得出帧预算：
     `frame_base64_budget = max(0, 2_500_000 - overhead_bytes - 100_000)`（安全冗余 100KB，且上限不超过 1.8MB）；
-  - 超预算时确定性收敛：每章节首帧保底 → 剩余按场景分降序（上限 120 帧）→ 降档重编码 `480px/q=62` → `480px/q=48` → `360px/q=42` → 按需均匀抽稀至严格 ≤ `frame_base64_budget`。
+  - 超预算时确定性收敛：每章节首帧保底 → 剩余按场景分降序（上限 120 帧）→ 降档重编码 `480px/q=62` → `480px/q=48` → `360px/q=42` → `240px/q=35` → 按需均匀抽稀至严格 ≤ `frame_base64_budget`。
 
 ### 4.5 前端单文件零 XSS、`file://` 韧性与长视频性能（v3.0 升级）
 - `base.html`（≤150 行）+ `style.css` + 5 个微模块（`fingerprint` → `search` → `player` → `notes` → `views`，各 ≤250 行），纯 DOM API（`createElement` + `textContent`），全仓零 `innerHTML`/`insertAdjacentHTML`/`eval`/`new Function`/`javascript:` URI。

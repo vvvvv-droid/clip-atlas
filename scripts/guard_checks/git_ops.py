@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+from pathlib import Path
 
 from guard_checks import (
     ATTEMPTS_FILE,
@@ -16,6 +17,13 @@ from guard_checks import (
     run,
 )
 
+NIGHTLY_GREEN_FILES = {
+    "docs/NIGHTLY_REPORT.md",
+    "docs/CHANGELOG.md",
+    "docs/DEFECT_LEDGER.md",
+}
+MIN_NIGHTLY_NEW_TESTS = 2
+
 DIFF_ANTI_CHEAT: list[tuple[str, str]] = [
     (r"^\+.*#\s*type:\s*ignore\b", "# type: ignore added"),
     (r"^\+.*#\s*(ruff:\s*)?noqa\b", "# noqa added"),
@@ -23,8 +31,25 @@ DIFF_ANTI_CHEAT: list[tuple[str, str]] = [
     (r"^\+.*#\s*pragma:\s*no\s*cover\b", "# pragma: no cover added"),
     (r"^\+.*(pytest\.mark\.(skip|skipif|xfail)|@unittest\.skip)", "Skipped/xfail test added"),
     (r"^\+\s*assert\s+(True|1)\s*$", "Dummy assert True/1 added"),
-    (r"^-\s*def\s+test_", "Existing test function deleted or renamed"),
+    (r"^-\s*(?:async\s+)?def\s+test_", "Existing test function deleted or renamed"),
 ]
+
+
+def resolve_dev_ref() -> str:
+    branch = os.environ.get("DEV_BRANCH", "dev").strip() or "dev"
+    return f"origin/{branch}"
+
+
+def is_nightly_allowed(rel_path: str) -> bool:
+    """Strict allowlist for nightly/* branches: only Yellow src/ and Green tests/+docs."""
+    norm = rel_path.replace("\\", "/")
+    if is_red_zone(norm):
+        return False
+    return (
+        norm.startswith("src/clip_atlas/")
+        or norm.startswith("tests/")
+        or norm in NIGHTLY_GREEN_FILES
+    )
 
 
 def check_shell_scripts(*, quiet: bool = False) -> list[str]:
@@ -75,15 +100,19 @@ def check_anti_cheat(base_ref: str, *, quiet: bool = False) -> list[str]:
     return errors
 
 
-def _count_yellow_zone_lines(*, quiet: bool = False) -> int:
-    stat_res = run(["git", "diff", "--numstat", "origin/dev", "--", "src/"], quiet=quiet)
+def _count_yellow_zone_lines(*, base_ref: str = "origin/dev", quiet: bool = False) -> int:
+    stat_res = run(
+        ["git", "-c", "core.quotePath=false", "diff", "--numstat", base_ref, "--", "src/"],
+        quiet=quiet,
+    )
     total = 0
     for line in stat_res.stdout.splitlines():
         parts = line.split("\t")
         if len(parts) >= MIN_NUMSTAT_PARTS and parts[0].isdigit() and parts[1].isdigit():
             total += int(parts[0]) + int(parts[1])
     untracked = run(
-        ["git", "ls-files", "--others", "--exclude-standard", "src/"], quiet=quiet
+        ["git", "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", "src/"],
+        quiet=quiet,
     ).stdout
     for rel_str in untracked.splitlines():
         p = ROOT / rel_str
@@ -99,49 +128,99 @@ def resolve_current_branch(*, quiet: bool = False) -> str:
     return branch
 
 
-def check_nightly_boundaries(*, quiet: bool = False) -> tuple[str, list[str]]:
+def _check_ci_nightly_deliverables(
+    *, base_ref: str = "origin/dev", quiet: bool = False
+) -> list[str]:
+    errs: list[str] = []
+    if run(["git", "status", "--porcelain"], quiet=quiet).stdout.strip():
+        errs.append("ci-nightly requires a completely clean working tree (dirty=0)")
+    count_res = run(["git", "rev-list", "--count", f"{base_ref}..HEAD"], quiet=quiet)
+    commits = int(count_res.stdout.strip()) if count_res.stdout.strip().isdigit() else 0
+    if commits < 1:
+        errs.append(f"Nightly branch has 0 commits ahead of {base_ref} (zero-output audit blocked)")
+    test_diff = run(["git", "diff", base_ref, "--", "tests/"], quiet=quiet).stdout
+    added_tests = len(re.findall(r"^\+\s*(?:async\s+)?def\s+test_", test_diff, re.MULTILINE))
+    if added_tests < MIN_NIGHTLY_NEW_TESTS:
+        errs.append(
+            f"Nightly zero-output violation: added {added_tests} test functions "
+            f"(minimum {MIN_NIGHTLY_NEW_TESTS} required)"
+        )
+    return errs
+
+
+def check_nightly_boundaries(
+    *, mode: str = "nightly", quiet: bool = False
+) -> tuple[str, list[str]]:
     errors: list[str] = []
+    base_ref = resolve_dev_ref()
     branch = resolve_current_branch(quiet=quiet)
     if not branch.startswith("nightly/"):
         errors.append(f"Nightly mode requires 'nightly/*' branch, got '{branch}'")
-    ancestor_res = run(["git", "merge-base", "--is-ancestor", "origin/dev", "HEAD"], quiet=quiet)
+    ancestor_res = run(["git", "merge-base", "--is-ancestor", base_ref, "HEAD"], quiet=quiet)
     if ancestor_res.returncode != 0:
-        errors.append("Branch is not based on latest origin/dev; run git fetch && recreate branch")
-    changed = run(["git", "diff", "--name-only", "origin/dev"], quiet=quiet).stdout.splitlines()
-    untracked = run(["git", "ls-files", "--others", "--exclude-standard"], quiet=quiet).stdout
+        errors.append(f"Branch is not based on latest {base_ref}; run git fetch && recreate branch")
+    changed = run(
+        ["git", "-c", "core.quotePath=false", "diff", "--name-only", base_ref], quiet=quiet
+    ).stdout.splitlines()
+    untracked = run(
+        ["git", "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"],
+        quiet=quiet,
+    ).stdout
     for rel_path in [*changed, *untracked.splitlines()]:
         if is_red_zone(rel_path):
             errors.append(
                 f"RED ZONE violation: {rel_path} cannot be modified/added in nightly mode"
             )
+        elif not is_nightly_allowed(rel_path):
+            errors.append(
+                f"Unauthorized zone violation: {rel_path} is outside nightly Yellow/Green allowlist"
+            )
     fixtures_cmd = [
         "git",
         "diff",
-        "--diff-filter=MD",
+        "--no-renames",
+        "--diff-filter=MDT",
         "--name-only",
-        "origin/dev",
+        base_ref,
         "--",
         "tests/fixtures/",
     ]
     if run(fixtures_cmd, quiet=quiet).stdout.strip():
         errors.append("Golden fixtures violation: modifying/deleting tests/fixtures/* is forbidden")
-    del_cmd = ["git", "diff", "--diff-filter=D", "--name-only", "origin/dev", "--", "tests/"]
+    del_cmd = [
+        "git",
+        "diff",
+        "--no-renames",
+        "--diff-filter=D",
+        "--name-only",
+        base_ref,
+        "--",
+        "tests/",
+    ]
     if run(del_cmd, quiet=quiet).stdout.strip():
         errors.append("Test deletion violation: deleting existing files under tests/ is forbidden")
-    total_changed = _count_yellow_zone_lines(quiet=quiet)
+    total_changed = _count_yellow_zone_lines(base_ref=base_ref, quiet=quiet)
     if total_changed > MAX_NIGHTLY_YELLOW_CHANGED_LINES:
         errors.append(
             f"Yellow zone diff limit exceeded ({total_changed} > "
             f"{MAX_NIGHTLY_YELLOW_CHANGED_LINES} lines)"
         )
+    if mode == "ci-nightly":
+        errors.extend(_check_ci_nightly_deliverables(base_ref=base_ref, quiet=quiet))
     return branch, errors
 
 
+def _resolve_attempts_file() -> Path:
+    override = os.environ.get("CLIP_ATLAS_ATTEMPTS_FILE", "").strip()
+    return Path(override) if override else ATTEMPTS_FILE
+
+
 def _read_attempts() -> dict[str, int]:
-    if not ATTEMPTS_FILE.exists():
+    path = _resolve_attempts_file()
+    if not path.exists():
         return {}
     try:
-        raw = json.loads(ATTEMPTS_FILE.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {}
     if not isinstance(raw, dict):
@@ -150,48 +229,28 @@ def _read_attempts() -> dict[str, int]:
 
 
 def update_circuit_breaker(branch: str, *, passed: bool) -> int:
+    path = _resolve_attempts_file()
     data = _read_attempts()
     data[branch] = 0 if passed else data.get(branch, 0) + 1
-    ATTEMPTS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return data[branch]
 
 
-def resolve_dev_base_ref(*, quiet: bool = False) -> str | None:
-    if run(["git", "rev-parse", "--verify", "origin/dev"], quiet=quiet).returncode == 0:
-        return "origin/dev"
-    if run(["git", "rev-parse", "--verify", "HEAD"], quiet=quiet).returncode == 0:
-        return "HEAD"
-    return None
-
-
-def collect_mode_errors(mode: str, *, quiet: bool = False) -> tuple[str, list[str]]:
-    if mode in {"nightly", "ci-nightly"}:
-        branch, errors = check_nightly_boundaries(quiet=quiet)
-        errors.extend(check_anti_cheat("origin/dev", quiet=quiet))
-        return branch, errors
-    base_ref = resolve_dev_base_ref(quiet=quiet)
-    if not base_ref:
-        return "", []
-    errors = check_anti_cheat(base_ref, quiet=quiet)
-    red_touched = [
-        p
-        for p in run(["git", "diff", "--name-only", base_ref], quiet=quiet).stdout.splitlines()
-        if is_red_zone(p)
-    ]
-    if red_touched and not quiet:
-        print(f"[NOTICE] Red-zone files modified in dev (record ADR): {red_touched}")
-    return "", errors
-
-
-def preflight_circuit_breaker(mode: str) -> int | None:
+def preflight_circuit_breaker(mode: str, *, as_json: bool = False) -> int | None:
     if mode != "nightly":
         return None
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], quiet=True).stdout.strip()
     attempts = _read_attempts().get(branch, 0)
     if attempts >= MAX_NIGHTLY_ATTEMPTS:
-        print(
+        msg = (
             f"[CIRCUIT_BREAKER_OPEN] Branch '{branch}' already reached "
             f"{attempts}/{MAX_NIGHTLY_ATTEMPTS} failures. Rollback src/ and escalate."
         )
+        if as_json:
+            payload = {"ok": False, "mode": mode, "circuit_breaker": True, "errors": [msg]}
+            print(json.dumps(payload, indent=2))
+        else:
+            print(msg)
         return EXIT_CIRCUIT_BREAKER
     return None

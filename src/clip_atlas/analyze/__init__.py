@@ -28,7 +28,7 @@ from clip_atlas.schema import (
 )
 
 logger = logging.getLogger(__name__)
-TEMPLATE_OVERHEAD_ESTIMATE = 55_000
+TEMPLATE_OVERHEAD_ESTIMATE = 65_000
 
 
 def _escaped_json_utf8_len(raw_json: str) -> int:
@@ -76,6 +76,29 @@ def _build_skeleton_document(
     )
 
 
+def _finalize_document(
+    skeleton: AtlasDocument,
+    linked_chapters: list[Chapter],
+    keyframes: list[Keyframe],
+) -> AtlasDocument:
+    """Construct validated final AtlasDocument so Pydantic integrity checks always execute."""
+    return AtlasDocument(
+        schema_version=skeleton.schema_version,
+        doc_id=skeleton.doc_id,
+        title=skeleton.title,
+        source_kind=skeleton.source_kind,
+        duration_ms=skeleton.duration_ms,
+        fps=skeleton.fps,
+        media_filename=skeleton.media_filename,
+        source_url=skeleton.source_url,
+        fingerprint=skeleton.fingerprint,
+        is_bilingual=skeleton.is_bilingual,
+        chapters=linked_chapters,
+        cues=skeleton.cues,
+        keyframes=keyframes,
+    )
+
+
 def analyze_media(
     parsed: ParsedMedia,
     ffmpeg_bin: str = "ffmpeg",
@@ -116,7 +139,7 @@ def analyze_media(
         len(updated_cues),
         len(keyframes),
     )
-    return skeleton.model_copy(update={"chapters": linked_chapters, "keyframes": keyframes})
+    return _finalize_document(skeleton, linked_chapters, keyframes)
 
 
 __all__ = [

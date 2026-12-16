@@ -6,7 +6,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from clip_atlas.pipeline import BuildOptions, run_build_pipeline
-from clip_atlas.render import render_html
+from clip_atlas.render import audit_html, render_html
 from clip_atlas.schema import AtlasDocument, Chapter, Cue, SourceKind
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -161,5 +161,179 @@ def test_long_transcript_650_cues_incremental_pagination_and_chapter_jump(tmp_pa
         page.locator(".chapter-item").nth(4).click()
         assert page.locator(".cue-row").count() == 650
         assert page.locator("#load-more-btn").is_hidden()
+        assert errors == []
+        browser.close()
+
+
+def test_e2e_playback_sync_follow_toggle_and_shortcuts(tmp_path: Path) -> None:
+    out_html = tmp_path / "sync_e2e.html"
+    run_build_pipeline(
+        BuildOptions(
+            media_path=FIXTURES / "sample_15s.mp4",
+            subtitle_paths=[FIXTURES / "dirty_sample.srt"],
+            output_path=out_html,
+            ffmpeg_bin=_find_tool("ffmpeg"),
+            ffprobe_bin=_find_tool("ffprobe"),
+        )
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.goto(out_html.resolve().as_uri(), wait_until="domcontentloaded")
+
+        # Mount local video and verify playback progress highlights cue + chapter
+        page.set_input_files("#file-input", str(FIXTURES / "sample_15s.mp4"))
+        page.wait_for_selector("video.media-el")
+        page.evaluate(
+            "() => {"
+            "  const v = document.querySelector('video.media-el');"
+            "  v.currentTime = 11.0;"
+            "  v.dispatchEvent(new Event('seeked'));"
+            "}"
+        )
+        page.wait_for_timeout(120)
+        assert page.locator(".cue-row.active").count() == 1
+        assert page.locator(".cue-row.active").get_attribute("data-cue-id") == "2"
+        assert page.locator(".chapter-item.active").count() == 1
+
+        # Scrub back to 0s (before first cue at 0.5s) -> active cue highlight clears
+        page.evaluate(
+            "() => {"
+            "  const v = document.querySelector('video.media-el');"
+            "  v.currentTime = 0.0;"
+            "  v.dispatchEvent(new Event('seeked'));"
+            "}"
+        )
+        page.wait_for_timeout(120)
+        assert page.locator(".cue-row.active").count() == 0
+
+        # Toggle follow button and keyboard shortcuts (/, Escape, ], [)
+        follow_btn = page.locator("#toggle-follow-btn")
+        assert "active" in (follow_btn.get_attribute("class") or "")
+        follow_btn.click()
+        assert "active" not in (follow_btn.get_attribute("class") or "")
+        follow_btn.click()
+        assert "active" in (follow_btn.get_attribute("class") or "")
+
+        page.keyboard.press("/")
+        assert page.evaluate("document.activeElement.id") == "search-input"
+        page.keyboard.press("Escape")
+        assert page.evaluate("document.activeElement.id") != "search-input"
+        page.keyboard.press("]")
+        assert page.locator("#rate-display").inner_text() == "1.25x"
+        page.keyboard.press("[")
+        assert page.locator("#rate-display").inner_text() == "1.00x"
+        assert errors == []
+        browser.close()
+
+
+def test_e2e_clean_export_roundtrip_and_audit(tmp_path: Path) -> None:
+    out_html = tmp_path / "export_src.html"
+    run_build_pipeline(
+        BuildOptions(
+            media_path=FIXTURES / "sample_15s.mp4",
+            subtitle_paths=[FIXTURES / "dirty_sample.srt"],
+            output_path=out_html,
+            ffmpeg_bin=_find_tool("ffmpeg"),
+            ffprobe_bin=_find_tool("ffprobe"),
+        )
+    )
+    exported_path = tmp_path / "exported_notes.html"
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(accept_downloads=True)
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(out_html.resolve().as_uri(), wait_until="domcontentloaded")
+
+        # Mount media (creates blob:), open keyframe wall, star cues, simulate ext injection
+        page.set_input_files("#file-input", str(FIXTURES / "sample_15s.mp4"))
+        page.wait_for_selector("video.media-el")
+        page.locator("#toggle-wall-btn").click()
+        page.locator(".star-btn").nth(0).click()
+        page.locator(".star-btn").nth(2).click()
+        page.evaluate(
+            "() => {"
+            "  const s = document.createElement('script');"
+            "  s.src = 'https://extension.example/injected.js';"
+            "  document.head.appendChild(s);"
+            "}"
+        )
+
+        with page.expect_download() as dl_info:
+            page.locator("#export-html-btn").click()
+        dl_info.value.save_as(str(exported_path))
+
+        exported_html = exported_path.read_text(encoding="utf-8")
+        assert "blob:" not in exported_html
+        assert "extension.example" not in exported_html
+        assert 'id="drop-zone" class="drop-zone"></div>' in exported_html
+        assert 'id="cue-list" class="cue-list"></div>' in exported_html
+        assert 'id="chapter-list" class="chapter-list"></nav>' in exported_html
+        assert audit_html(exported_html).doc_id != ""
+
+        # Re-open exported HTML under file:// with localStorage blocked -> stars persist!
+        page2 = browser.new_page()
+        p2_errors: list[str] = []
+        page2.on("pageerror", lambda err: p2_errors.append(str(err)))
+        page2.add_init_script(
+            "Object.defineProperty(window, 'localStorage', {"
+            "  get() { throw new DOMException('Blocked', 'SecurityError'); }"
+            "});"
+        )
+        page2.goto(exported_path.resolve().as_uri(), wait_until="domcontentloaded")
+        page2.locator("#toggle-stars-btn").click()
+        assert page2.locator(".cue-row").count() == 2
+        page2.locator(".chapter-item").first.click()
+        assert errors == []
+        assert p2_errors == []
+        browser.close()
+
+
+def test_e2e_pending_seek_dedup_and_media_error_recovery(tmp_path: Path) -> None:
+    out_html = tmp_path / "seek_race.html"
+    run_build_pipeline(
+        BuildOptions(
+            media_path=FIXTURES / "sample_15s.mp4",
+            subtitle_paths=[FIXTURES / "dirty_sample.srt"],
+            output_path=out_html,
+            ffmpeg_bin=_find_tool("ffmpeg"),
+            ffprobe_bin=_find_tool("ffprobe"),
+        )
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda err: errors.append(str(err)))
+        page.goto(out_html.resolve().as_uri(), wait_until="domcontentloaded")
+
+        # Mount media and force readyState=0 before rapid multi-cue clicking
+        page.set_input_files("#file-input", str(FIXTURES / "sample_15s.mp4"))
+        page.wait_for_selector("video.media-el")
+        seek_log = page.evaluate(
+            "() => {"
+            "  const v = document.querySelector('video.media-el');"
+            "  let ready = 0; const seeks = [];"
+            "  Object.defineProperty(v, 'readyState', { get: () => ready, configurable: true });"
+            "  Object.defineProperty(v, 'currentTime', {"
+            "    get: () => (seeks.length ? seeks[seeks.length - 1] : 0),"
+            "    set: (val) => seeks.push(val),"
+            "    configurable: true,"
+            "  });"
+            "  v.play = () => Promise.resolve();"
+            "  const rows = document.querySelectorAll('.cue-row .cue-time');"
+            "  rows[0].click(); rows[1].click(); rows[2].click();"
+            "  ready = 2; v.dispatchEvent(new Event('loadedmetadata'));"
+            "  v.dispatchEvent(new Event('error'));"
+            "  return seeks;"
+            "}"
+        )
+        assert len(seek_log) == 1
+        assert seek_log[0] >= 10.0
+        assert "无法解码" in page.locator("#player-status").inner_text()
         assert errors == []
         browser.close()

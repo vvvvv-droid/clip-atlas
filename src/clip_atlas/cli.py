@@ -22,15 +22,18 @@ def _probe_tool(name: str, version_flag: str = "--version") -> str:
     exe = shutil.which(name)
     if not exe:
         return "MISSING"
-    proc = subprocess.run(
-        [exe, version_flag],
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=15,
-    )
+    try:
+        proc = subprocess.run(
+            [exe, version_flag],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return "ERROR"
     first = (proc.stdout or proc.stderr or "").splitlines()
     return first[0].strip() if first else exe
 

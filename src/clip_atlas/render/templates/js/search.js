@@ -1,11 +1,21 @@
 "use strict";
 
 ((CA) => {
-  const CJK_RUN_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
-  const LATIN_WORD_RE = /[a-z0-9]+/g;
   const SINGLE_LATIN_RE = /^[a-z0-9]$/;
   const SCRIPT_SEGMENT_RE =
     /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+|[^\s\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/gi;
+
+  function isCjkCode(code) {
+    return (
+      (code >= 0x4e00 && code <= 0x9fff) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0xac00 && code <= 0xd7af)
+    );
+  }
+
+  function isLatinCode(code) {
+    return (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39);
+  }
 
   function splitQueryTerms(rawQuery) {
     const q = (rawQuery || "").trim().toLowerCase();
@@ -23,30 +33,78 @@
     return out;
   }
 
+  function extractHighlightTerms(query) {
+    return Array.from(new Set(splitQueryTerms(query))).sort((a, b) => b.length - a.length);
+  }
+
+  function buildLowerOffsetMap(raw) {
+    const map = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const folded = raw[i].toLowerCase();
+      for (let k = 0; k < folded.length; k += 1) map.push(i);
+    }
+    map.push(raw.length);
+    return map;
+  }
+
+  function findHighlightSpans(text, queryOrTerms) {
+    const raw = text || "";
+    const terms = Array.isArray(queryOrTerms) ? queryOrTerms : extractHighlightTerms(queryOrTerms);
+    if (terms.length === 0) return [{ text: raw, mark: false }];
+    const lower = raw.toLowerCase();
+    const offsetMap = lower.length === raw.length ? null : buildLowerOffsetMap(raw);
+    const toRaw = (idx) => (offsetMap ? offsetMap[Math.min(idx, offsetMap.length - 1)] : idx);
+    const spans = [];
+    let pos = 0;
+    while (pos < lower.length) {
+      let bestHit = -1;
+      let bestLen = 0;
+      for (let t = 0; t < terms.length; t += 1) {
+        const hit = lower.indexOf(terms[t], pos);
+        const wins = bestHit === -1 || hit < bestHit || (hit === bestHit && terms[t].length > bestLen);
+        if (hit !== -1 && wins) { bestHit = hit; bestLen = terms[t].length; }
+      }
+      if (bestHit === -1) { spans.push({ text: raw.slice(toRaw(pos)), mark: false }); break; }
+      const rawPos = toRaw(pos);
+      const rawStart = toRaw(bestHit);
+      let nextPos = bestHit + bestLen;
+      let rawEnd = toRaw(nextPos);
+      if (rawEnd <= rawStart && rawStart < raw.length) {
+        rawEnd = rawStart + 1;
+        while (nextPos < lower.length && toRaw(nextPos) < rawEnd) nextPos += 1;
+      }
+      if (rawStart > rawPos) spans.push({ text: raw.slice(rawPos, rawStart), mark: false });
+      spans.push({ text: raw.slice(rawStart, rawEnd), mark: true });
+      pos = nextPos;
+    }
+    return spans;
+  }
+
+  function scanTokens(lower, emit) {
+    const len = lower.length;
+    let i = 0;
+    while (i < len) {
+      const code = lower.charCodeAt(i);
+      if (isLatinCode(code)) {
+        const start = i;
+        while (i < len && isLatinCode(lower.charCodeAt(i))) i += 1;
+        if (i - start === 1) emit(lower[start]);
+        else for (let j = start; j + 1 < i; j += 1) emit(lower.slice(j, j + 2));
+      } else if (isCjkCode(code)) {
+        const start = i;
+        while (i < len && isCjkCode(lower.charCodeAt(i))) i += 1;
+        for (let j = start; j < i; j += 1) {
+          emit(lower[j]);
+          if (j + 1 < i) emit(lower.slice(j, j + 2));
+        }
+      } else i += 1;
+    }
+  }
+
   function tokenize(text) {
     const tokens = new Set();
     if (!text) return tokens;
-    const lower = text.toLowerCase();
-    const latinMatches = lower.match(LATIN_WORD_RE);
-    if (latinMatches) {
-      for (let i = 0; i < latinMatches.length; i += 1) {
-        const word = latinMatches[i];
-        if (word.length === 1) tokens.add(word);
-        else {
-          for (let j = 0; j + 1 < word.length; j += 1) tokens.add(word.slice(j, j + 2));
-        }
-      }
-    }
-    const cjkRuns = text.match(CJK_RUN_RE);
-    if (cjkRuns) {
-      for (let r = 0; r < cjkRuns.length; r += 1) {
-        const run = cjkRuns[r];
-        for (let i = 0; i < run.length; i += 1) {
-          tokens.add(run[i]);
-          if (i + 1 < run.length) tokens.add(run.slice(i, i + 2));
-        }
-      }
-    }
+    scanTokens(text.toLowerCase(), (tok) => tokens.add(tok));
     return tokens;
   }
 
@@ -57,6 +115,12 @@
     return cues;
   }
 
+  function pushPosting(inverted, tok, id) {
+    const bucket = inverted.get(tok);
+    if (!bucket) { inverted.set(tok, [id]); return; }
+    if (bucket[bucket.length - 1] !== id) bucket.push(id);
+  }
+
   function buildIndex(cues) {
     const ordered = ensureSortedCues(cues);
     const inverted = new Map();
@@ -64,17 +128,11 @@
     const allIds = new Array(ordered.length);
     for (let i = 0; i < ordered.length; i += 1) {
       const cue = ordered[i];
-      allIds[i] = cue.id;
-      const combined = (cue.text_primary || "") + "\n" + (cue.text_secondary || "");
-      textMap.set(cue.id, combined.toLowerCase());
-      tokenize(combined).forEach((tok) => {
-        let bucket = inverted.get(tok);
-        if (!bucket) {
-          bucket = [];
-          inverted.set(tok, bucket);
-        }
-        bucket.push(cue.id);
-      });
+      const id = cue.id;
+      allIds[i] = id;
+      const lower = ((cue.text_primary || "") + "\n" + (cue.text_secondary || "")).toLowerCase();
+      textMap.set(id, lower);
+      scanTokens(lower, (tok) => pushPosting(inverted, tok, id));
     }
     return { inverted, textMap, allIds };
   }
@@ -97,10 +155,7 @@
       for (let i = 0; i < small.length && lo < large.length; i += 1) {
         const target = small[i];
         lo = lowerBound(large, target, lo);
-        if (lo < large.length && large[lo] === target) {
-          out.push(target);
-          lo += 1;
-        }
+        if (lo < large.length && large[lo] === target) { out.push(target); lo += 1; }
       }
       return out;
     }
@@ -109,11 +164,8 @@
     while (i < small.length && j < large.length) {
       const va = small[i];
       const vb = large[j];
-      if (va === vb) {
-        out.push(va);
-        i += 1;
-        j += 1;
-      } else if (va < vb) i += 1;
+      if (va === vb) { out.push(va); i += 1; j += 1; }
+      else if (va < vb) i += 1;
       else j += 1;
     }
     return out;
@@ -162,14 +214,14 @@
     let timer = null;
     return (...args) => {
       if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        fn(...args);
-      }, waitMs);
+      timer = setTimeout(() => { timer = null; fn(...args); }, waitMs);
     };
   }
 
-  CA.search = { splitQueryTerms, tokenize, buildIndex, searchIndex, debounce };
+  CA.search = {
+    splitQueryTerms, extractHighlightTerms, findHighlightSpans,
+    tokenize, buildIndex, searchIndex, debounce,
+  };
 })(
   typeof window !== "undefined"
     ? (window.ClipAtlas = window.ClipAtlas || {})

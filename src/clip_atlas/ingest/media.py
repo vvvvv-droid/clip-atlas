@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -35,12 +36,23 @@ def _parse_fps(rate_str: str) -> float | None:
             num, den = float(num_s), float(den_s)
         except ValueError:
             return None
-        return round(num / den, 4) if den > 0 and num > 0 else None
+        is_valid = math.isfinite(num) and math.isfinite(den) and den > 0 and num > 0
+        return round(num / den, 4) if is_valid else None
     try:
         val = float(rate_str)
     except ValueError:
         return None
-    return round(val, 4) if val > 0 else None
+    return round(val, 4) if math.isfinite(val) and val > 0 else None
+
+
+def _parse_duration_ms(raw_dur: object) -> int:
+    if not isinstance(raw_dur, int | float | str):
+        return 0
+    try:
+        val = float(raw_dur)
+    except ValueError:
+        return 0
+    return max(0, round(val * 1000)) if math.isfinite(val) else 0
 
 
 def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
@@ -54,6 +66,8 @@ def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
             start_s = float(item.get("start_time", 0.0))
             end_s = float(item.get("end_time", start_s))
         except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(start_s) and math.isfinite(end_s)):
             continue
         start_ms = max(0, round(start_s * 1000))
         end_ms = max(start_ms, round(end_s * 1000))
@@ -75,6 +89,9 @@ def _extract_video_fps(streams: object) -> tuple[bool, float | None]:
         return False, None
     for stream in streams:
         if not isinstance(stream, dict):
+            continue
+        disp = stream.get("disposition")
+        if isinstance(disp, dict) and disp.get("attached_pic") == 1:
             continue
         if stream.get("codec_type") == "video":
             avg = stream.get("avg_frame_rate")
@@ -118,8 +135,8 @@ def probe_media(media_path: Path, ffprobe_bin: str = "ffprobe") -> MediaProbeRes
             errors="replace",
             timeout=FFPROBE_TIMEOUT_SEC,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise ExternalToolError(f"ffprobe timed out after {FFPROBE_TIMEOUT_SEC}s") from exc
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ExternalToolError(f"ffprobe failed to execute: {exc}") from exc
 
     if proc.returncode != 0:
         raise ExternalToolError(f"ffprobe failed (exit {proc.returncode}): {proc.stderr.strip()}")
@@ -130,10 +147,7 @@ def probe_media(media_path: Path, ffprobe_bin: str = "ffprobe") -> MediaProbeRes
 
     fmt = payload.get("format") if isinstance(payload, dict) else {}
     raw_dur = fmt.get("duration", 0) if isinstance(fmt, dict) else 0
-    try:
-        duration_ms = max(0, round(float(raw_dur) * 1000))
-    except (TypeError, ValueError):
-        duration_ms = 0
+    duration_ms = _parse_duration_ms(raw_dur)
 
     streams = payload.get("streams") if isinstance(payload, dict) else []
     has_video, fps = _extract_video_fps(streams)
@@ -188,6 +202,15 @@ def _try_pair_dual_tracks(primary: list[Cue], secondary: list[Cue]) -> list[Cue]
     return [*paired, *leftovers]
 
 
+def _is_duplicate_track(primary: list[Cue], secondary: list[Cue]) -> bool:
+    if not primary or len(primary) != len(secondary):
+        return False
+    p_norm = [" ".join(c.text_primary.split()).lower() for c in primary]
+    s_norm = [" ".join(c.text_primary.split()).lower() for c in secondary]
+    same = sum(1 for a, b in zip(p_norm, s_norm, strict=True) if a == b)
+    return same / len(primary) >= MIN_DUAL_SYNC_RATIO
+
+
 def ingest_bundle(bundle: MediaBundle, ffprobe_bin: str = "ffprobe") -> ParsedMedia:
     """Stage 2 pipeline: probe media + parse and clean subtitles into ParsedMedia."""
     updated = bundle
@@ -211,10 +234,13 @@ def ingest_bundle(bundle: MediaBundle, ffprobe_bin: str = "ffprobe") -> ParsedMe
     all_cues: list[Cue] = []
     any_bilingual = any(is_bi for _, is_bi in tracks)
     if len(tracks) == DUAL_TRACK_COUNT and not any_bilingual:
-        paired = _try_pair_dual_tracks(tracks[0][0], tracks[1][0])
-        if paired is not None:
-            all_cues = paired
-            any_bilingual = True
+        if _is_duplicate_track(tracks[0][0], tracks[1][0]):
+            all_cues = list(tracks[0][0])
+        else:
+            paired = _try_pair_dual_tracks(tracks[0][0], tracks[1][0])
+            if paired is not None:
+                all_cues = paired
+                any_bilingual = True
     if not all_cues:
         for cues, _ in tracks:
             all_cues.extend(cues)

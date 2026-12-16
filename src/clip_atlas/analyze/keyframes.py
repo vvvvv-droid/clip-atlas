@@ -59,8 +59,8 @@ def detect_ffmpeg_fps_mode(ffmpeg_bin: str = "ffmpeg") -> list[str]:
             errors="replace",
             timeout=15,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise ExternalToolError("ffmpeg -version timed out") from exc
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ExternalToolError(f"ffmpeg -version failed: {exc}") from exc
     first_line = (proc.stdout or "").splitlines()[0] if proc.stdout else ""
     match = VERSION_RE.search(first_line)
     if match:
@@ -77,13 +77,17 @@ def _compute_phash(raw_bytes: bytes) -> str:
 
 def _dedupe_by_phash(frames: list[RawFrame]) -> list[RawFrame]:
     kept: list[RawFrame] = []
-    kept_hashes: list[imagehash.ImageHash] = []
+    kept_ints: list[int] = []
     for frame in frames:
-        curr_hash = imagehash.hex_to_hash(frame.phash)
-        if any((curr_hash - prev) <= PHASH_DUPLICATE_DISTANCE for prev in kept_hashes):
+        try:
+            curr_val = int(frame.phash, 16)
+        except ValueError:
+            kept.append(frame)
+            continue
+        if any((curr_val ^ prev).bit_count() <= PHASH_DUPLICATE_DISTANCE for prev in kept_ints):
             continue
         kept.append(frame)
-        kept_hashes.append(curr_hash)
+        kept_ints.append(curr_val)
     return kept
 
 
@@ -146,8 +150,8 @@ def extract_scene_frames(
                 errors="replace",
                 timeout=FFMPEG_TIMEOUT_SEC,
             )
-        except subprocess.TimeoutExpired as exc:
-            msg = f"ffmpeg scene extraction timed out ({FFMPEG_TIMEOUT_SEC}s)"
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            msg = f"ffmpeg scene extraction failed: {exc}"
             raise ExternalToolError(msg) from exc
 
         if proc.returncode != 0:
@@ -158,7 +162,8 @@ def extract_scene_frames(
         png_files = sorted(Path(tmp).glob("frame_*.png"))
         frames: list[RawFrame] = []
         for idx, png in enumerate(png_files):
-            ts_ms = timestamps[idx] if idx < len(timestamps) else idx * 1000
+            fallback_ts = frames[-1].timestamp_ms + 1000 if frames else idx * 1000
+            ts_ms = timestamps[idx] if idx < len(timestamps) else fallback_ts
             raw_bytes = png.read_bytes()
             frames.append(
                 RawFrame(
@@ -202,8 +207,8 @@ def _extract_single_frame(media_path: Path, ts_ms: int, ffmpeg_bin: str) -> byte
                 errors="replace",
                 timeout=60,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise ExternalToolError("ffmpeg fallback frame capture timed out") from exc
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise ExternalToolError(f"ffmpeg fallback frame capture failed: {exc}") from exc
         if proc.returncode != 0 or not out_file.is_file():
             return None
         return out_file.read_bytes()
@@ -259,7 +264,7 @@ def finalize_keyframes(
         fallback = _fallback_uniform_frames(media_path, chapters, duration_ms, ffmpeg_bin)
         combined = sorted([*deduped, *fallback], key=lambda f: f.timestamp_ms)
         deduped = _dedupe_by_phash(combined) if len(combined) > min_needed else combined
-    return deduped
+    return sorted(deduped, key=lambda f: f.timestamp_ms)
 
 
 def extract_keyframes(

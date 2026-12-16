@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import sys
 from datetime import UTC, datetime
@@ -38,9 +37,22 @@ def compute_proof_signature(code_tree: str, dirty: int, mode: str, tests: str, c
 
 def _check_code_tree_cleanliness() -> list[str]:
     status = run(["git", "status", "--porcelain", "--", *CODE_TREE_TARGETS], quiet=True)
-    if status.returncode == 0 and status.stdout.strip():
+    if status.returncode != 0:
+        return [f"Unable to verify working tree cleanliness (git rc={status.returncode})"]
+    if status.stdout.strip():
         return [f"Uncommitted changes in code_tree targets:\n{status.stdout.strip()}"]
     return []
+
+
+def _check_proof_metrics(tests: str, cov: str, min_cov: int | None) -> list[str]:
+    errs: list[str] = []
+    if not tests.isdigit() or int(tests) <= 0:
+        errs.append(f"GUARD_PROOF has invalid tests count '{tests}'")
+    if min_cov is not None:
+        cov_num = int(cov[:-1]) if cov.endswith("%") and cov[:-1].isdigit() else -1
+        if cov_num < min_cov:
+            errs.append(f"GUARD_PROOF branch_cov={cov} below required {min_cov}%")
+    return errs
 
 
 def verify_proof_in_file(
@@ -48,6 +60,7 @@ def verify_proof_in_file(
     *,
     expected_code_tree: str | None = None,
     expected_modes: set[str] | None = None,
+    min_cov: int | None = None,
 ) -> list[str]:
     if not doc_path.exists():
         return [f"Proof document not found: {doc_path}"]
@@ -65,6 +78,7 @@ def verify_proof_in_file(
     errors: list[str] = []
     if dirty != 0:
         errors.append(f"GUARD_PROOF has dirty={dirty} (must be 0)")
+    errors.extend(_check_proof_metrics(tests, cov, min_cov))
     if expected_modes is not None and mode not in expected_modes:
         errors.append(f"GUARD_PROOF mode '{mode}' not allowed (expected {sorted(expected_modes)})")
     expected_sig = compute_proof_signature(code_tree, dirty, mode, tests, cov)
@@ -89,7 +103,14 @@ def run_quality_commands(*, quiet: bool = False) -> tuple[str, list[str]]:
         [sys.executable, "-m", "ruff", "check", "."],
         [sys.executable, "-m", "ruff", "format", "--check", "."],
         [sys.executable, "-m", "mypy", "src", "tests", "scripts"],
-        [sys.executable, "-m", "pytest", "--cov=clip_atlas", "--cov-branch", "--cov-fail-under=93"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "--cov=clip_atlas",
+            "--cov-branch",
+            "--cov-fail-under=100",
+        ],
     ]
     for cmd in cmds:
         res = run(cmd, quiet=quiet)
@@ -105,10 +126,10 @@ def build_guard_proof(mode: str, pytest_out: str) -> str:
     sha = run(["git", "rev-parse", "--short", "HEAD"], quiet=True).stdout.strip() or "uncommitted"
     dirty = 1 if run(["git", "status", "--porcelain"], quiet=True).stdout.strip() else 0
     code_tree = compute_code_tree_hash(quiet=True)
-    passed_match = re.search(r"(\d+)\s+passed", pytest_out)
-    cov_match = re.search(r"TOTAL\s+.*?(\d+%)", pytest_out)
-    passed_count = passed_match.group(1) if passed_match else "?"
-    cov_pct = cov_match.group(1) if cov_match else "?"
+    passed_matches = re.findall(r"(\d+)\s+passed", pytest_out)
+    cov_matches = re.findall(r"TOTAL\s+.*?(\d+%)", pytest_out)
+    passed_count = passed_matches[-1] if passed_matches else "?"
+    cov_pct = cov_matches[-1] if cov_matches else "?"
     utc_now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     sig = compute_proof_signature(code_tree, dirty, mode, passed_count, cov_pct)
     return (
@@ -116,15 +137,3 @@ def build_guard_proof(mode: str, pytest_out: str) -> str:
         f"mode={mode} | utc={utc_now} | tests={passed_count} | "
         f"branch_cov={cov_pct} | sig={sig}"
     )
-
-
-def handle_verify_only(doc_path: Path, *, as_json: bool) -> int:
-    proof_errors = verify_proof_in_file(doc_path)
-    if as_json:
-        print(json.dumps({"ok": not proof_errors, "errors": proof_errors}, indent=2))
-    elif proof_errors:
-        for err in proof_errors:
-            print(f"[FAIL] {err}")
-    else:
-        print(f"[PASS] Canonical GUARD_PROOF verified in {doc_path}")
-    return 1 if proof_errors else 0

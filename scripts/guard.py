@@ -10,11 +10,11 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from guard_checks import (
-    ATTEMPTS_FILE,
     CODE_TREE_TARGETS,
     EXIT_CIRCUIT_BREAKER,
+    HANDOFF_DOC,
+    MAX_GUARD_MODULE_LINES,
     MAX_NIGHTLY_ATTEMPTS,
-    MAX_PY_LINES,
     RED_ZONE_FILES,
     RED_ZONE_PREFIXES,
     ROOT,
@@ -25,24 +25,23 @@ from guard_checks.frontend import (
     check_frontend_templates,
     check_js_content,
     check_js_module_contracts,
-    strip_js_comments_and_strings,
 )
 from guard_checks.git_ops import (
     _check_assert_weakening,
     check_anti_cheat,
     check_nightly_boundaries,
     check_shell_scripts,
-    collect_mode_errors,
+    is_nightly_allowed,
     preflight_circuit_breaker,
     resolve_current_branch,
+    resolve_dev_ref,
     update_circuit_breaker,
 )
+from guard_checks.js_lexer import strip_js_comments_and_strings
 from guard_checks.proof import (
-    PROOF_REGEX,
     build_guard_proof,
     compute_code_tree_hash,
     compute_proof_signature,
-    handle_verify_only,
     run_quality_commands,
     verify_proof_in_file,
 )
@@ -55,42 +54,50 @@ from guard_checks.py_arch import (
     extract_imported_layers,
 )
 from guard_checks.py_safety import is_silent_except_handler
+from guard_checks.repo_sync import (
+    check_docs_and_skills_sync,
+    check_frontend_ux_and_perf_contracts,
+    check_hermes_vps_boundaries,
+)
 
-__all__ = [
-    "ATTEMPTS_FILE",
-    "CODE_TREE_TARGETS",
-    "EXIT_CIRCUIT_BREAKER",
-    "MAX_NIGHTLY_ATTEMPTS",
-    "MAX_PY_LINES",
-    "PROOF_REGEX",
-    "RED_ZONE_FILES",
-    "RED_ZONE_PREFIXES",
-    "ROOT",
-    "_check_assert_weakening",
-    "_check_guard_self",
-    "build_guard_proof",
-    "check_anti_cheat",
-    "check_frontend_templates",
-    "check_js_content",
-    "check_js_module_contracts",
-    "check_nightly_boundaries",
-    "check_orphan_python_modules",
-    "check_py_source_file",
-    "check_python_architecture",
-    "check_shell_scripts",
-    "check_test_ast_file",
-    "compute_code_tree_hash",
-    "compute_proof_signature",
-    "extract_imported_layers",
-    "is_red_zone",
-    "is_silent_except_handler",
-    "main",
-    "resolve_current_branch",
-    "run",
-    "strip_js_comments_and_strings",
-    "update_circuit_breaker",
-    "verify_proof_in_file",
-]
+
+def _resolve_dev_base_ref(*, quiet: bool = False) -> str | None:
+    dev_ref = resolve_dev_ref()
+    if run(["git", "rev-parse", "--verify", dev_ref], quiet=quiet).returncode == 0:
+        return dev_ref
+    if run(["git", "rev-parse", "--verify", "HEAD"], quiet=quiet).returncode == 0:
+        return "HEAD"
+    return None
+
+
+def _collect_mode_errors(mode: str, *, quiet: bool = False) -> tuple[str, list[str]]:
+    if mode in {"nightly", "ci-nightly"}:
+        branch, errors = check_nightly_boundaries(mode=mode, quiet=quiet)
+        errors.extend(check_anti_cheat(resolve_dev_ref(), quiet=quiet))
+        return branch, errors
+    base_ref = _resolve_dev_base_ref(quiet=quiet)
+    if not base_ref:
+        return "", []
+    errors = check_anti_cheat(base_ref, quiet=quiet)
+    changed = run(["git", "diff", "--name-only", base_ref], quiet=quiet).stdout.splitlines()
+    infra_red = [p for p in changed if is_red_zone(p) and p.replace("\\", "/") != HANDOFF_DOC]
+    if infra_red and not quiet:
+        print(f"[RED-ZONE INFRA] Infrastructure red-zone modified in dev (record ADR): {infra_red}")
+    if HANDOFF_DOC in {p.replace("\\", "/") for p in changed} and not quiet:
+        print(f"[HANDOFF] Routine handoff update detected: {HANDOFF_DOC}")
+    return "", errors
+
+
+def _handle_verify_only(doc_path: Path, *, as_json: bool) -> int:
+    proof_errors = verify_proof_in_file(doc_path)
+    if as_json:
+        print(json.dumps({"ok": not proof_errors, "errors": proof_errors}, indent=2))
+    elif proof_errors:
+        for err in proof_errors:
+            print(f"[FAIL] {err}")
+    else:
+        print(f"[PASS] Canonical GUARD_PROOF verified in {doc_path}")
+    return 1 if proof_errors else 0
 
 
 def _emit_failure(mode: str, branch: str, errors: list[str], *, as_json: bool) -> int:
@@ -111,27 +118,33 @@ def _emit_failure(mode: str, branch: str, errors: list[str], *, as_json: bool) -
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="clip-atlas v3.4 mechanical guard")
+    parser = argparse.ArgumentParser(description="clip-atlas v3.6 mechanical guard")
     parser.add_argument("--mode", choices=["dev", "nightly", "ci-nightly"], default="dev")
     parser.add_argument("--verify-proof", type=Path, default=None)
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
 
     if args.verify_proof and args.mode == "dev":
-        return handle_verify_only(args.verify_proof, as_json=args.as_json)
+        return _handle_verify_only(args.verify_proof, as_json=args.as_json)
 
-    blocked = preflight_circuit_breaker(args.mode)
+    blocked = preflight_circuit_breaker(args.mode, as_json=args.as_json)
     if blocked is not None:
         return blocked
 
     quiet = args.as_json
-    branch, errors = collect_mode_errors(args.mode, quiet=quiet)
+    branch, errors = _collect_mode_errors(args.mode, quiet=quiet)
     errors.extend(check_python_architecture())
     errors.extend(check_frontend_templates(quiet=quiet))
+    errors.extend(check_frontend_ux_and_perf_contracts())
+    errors.extend(check_docs_and_skills_sync())
+    errors.extend(check_hermes_vps_boundaries())
     errors.extend(check_shell_scripts(quiet=quiet))
     if args.verify_proof:
         allowed_modes = {"nightly", "ci-nightly"} if args.mode == "ci-nightly" else None
-        errors.extend(verify_proof_in_file(args.verify_proof, expected_modes=allowed_modes))
+        min_cov = 100 if args.mode == "ci-nightly" else None
+        errors.extend(
+            verify_proof_in_file(args.verify_proof, expected_modes=allowed_modes, min_cov=min_cov)
+        )
     pytest_out, cmd_errors = run_quality_commands(quiet=quiet)
     errors.extend(cmd_errors)
 
@@ -148,6 +161,43 @@ def main() -> int:
         print(proof)
     return 0
 
+
+__all__ = [
+    "CODE_TREE_TARGETS",
+    "HANDOFF_DOC",
+    "MAX_GUARD_MODULE_LINES",
+    "RED_ZONE_FILES",
+    "RED_ZONE_PREFIXES",
+    "ROOT",
+    "_check_assert_weakening",
+    "_check_guard_self",
+    "build_guard_proof",
+    "check_anti_cheat",
+    "check_docs_and_skills_sync",
+    "check_frontend_templates",
+    "check_frontend_ux_and_perf_contracts",
+    "check_hermes_vps_boundaries",
+    "check_js_content",
+    "check_js_module_contracts",
+    "check_nightly_boundaries",
+    "check_orphan_python_modules",
+    "check_py_source_file",
+    "check_python_architecture",
+    "check_shell_scripts",
+    "check_test_ast_file",
+    "compute_code_tree_hash",
+    "compute_proof_signature",
+    "extract_imported_layers",
+    "is_nightly_allowed",
+    "is_red_zone",
+    "is_silent_except_handler",
+    "main",
+    "resolve_current_branch",
+    "run",
+    "strip_js_comments_and_strings",
+    "update_circuit_breaker",
+    "verify_proof_in_file",
+]
 
 if __name__ == "__main__":
     raise SystemExit(main())

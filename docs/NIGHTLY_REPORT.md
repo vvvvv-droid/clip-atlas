@@ -1,7 +1,10 @@
-# NIGHTLY_REPORT.md — 夜间独立审计与修复报告模板（v3.2）
+# NIGHTLY_REPORT.md — 夜间独立审计与修复报告模板（v3.6）
 
 - **日期 / 分支**：`nightly/YYYYMMDD`
-- **终审结论**：`VERDICT: APPROVE` 或 `VERDICT: REJECT`
+- **终审结论（必须独占一行，填写 `VERDICT: APPROVE` 或 `VERDICT: REJECT`）**：
+
+VERDICT: REJECT
+
 - **机器凭证（必须由 `python scripts/guard.py --verify-proof docs/NIGHTLY_REPORT.md` 验真通过）**：
   `GUARD_PROOF: sha=... | code_tree=... | dirty=0 | mode=nightly | utc=... | tests=... | branch_cov=...% | sig=...`
 

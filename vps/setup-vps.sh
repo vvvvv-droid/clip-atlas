@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# clip-atlas v3.4 VPS Bootstrap (Ubuntu/Debian)
+# clip-atlas v3.6 VPS Bootstrap (Ubuntu/Debian)
 # Installs: git, curl, jq, ffmpeg, Node 22, gh CLI, Python venv + Playwright,
 #           Hermes Agent + isolated DeepSeek (Session 1) & GLM (Session 2) profiles
 # =============================================================================
@@ -50,9 +50,9 @@ if [[ -n "${GH_TOKEN:-}" && "${GH_TOKEN}" != ghp_xxxx* ]]; then
 fi
 
 # 4. Hermes Agent
+export PATH="$HOME/.local/bin:$HOME/.hermes/bin:${PATH:-}"
 if ! command -v hermes >/dev/null 2>&1; then
   curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
-  export PATH="$HOME/.local/bin:$HOME/.hermes/bin:$PATH"
 fi
 
 # 5. Python virtualenv + clip-atlas dependencies + Playwright Chromium
@@ -64,14 +64,23 @@ if [[ -d "${TARGET_REPO}" ]]; then
   .venv/bin/pip install --upgrade pip
   .venv/bin/pip install -e ".[web,dev]"
   .venv/bin/playwright install chromium --with-deps
+  if [[ -d .git/hooks && -f scripts/pre-push.sh ]]; then
+    cp scripts/pre-push.sh .git/hooks/pre-push
+    chmod +x .git/hooks/pre-push
+  fi
+  if [[ -d .git ]]; then
+    git config user.name >/dev/null 2>&1 || git config user.name "clip-atlas-nightly"
+    git config user.email >/dev/null 2>&1 || git config user.email "nightly@clip-atlas.local"
+  fi
 fi
 
-# 6. Provision physically isolated Hermes profiles safely via Python (zero sed injection)
+# 6. Provision physically isolated Hermes profiles safely via Python (zero YAML/sed injection)
 DEEPSEEK_DIR="$HOME/.hermes/profiles/clip-atlas-deepseek"
 GLM_DIR="$HOME/.hermes/profiles/clip-atlas-glm"
 mkdir -p "${DEEPSEEK_DIR}" "${GLM_DIR}"
 
 python3 - "${SCRIPT_DIR}" "${SHARED_SKILLS_DIR}" "${DEEPSEEK_DIR}" "${GLM_DIR}" <<'PY'
+import json
 import os
 import sys
 from pathlib import Path
@@ -82,39 +91,53 @@ ds_dir = Path(sys.argv[3])
 glm_dir = Path(sys.argv[4])
 
 ds_tpl = (script_dir / "profile-deepseek-fixer.config.yaml").read_text(encoding="utf-8")
-ds_tpl = ds_tpl.replace("__SHARED_SKILLS_DIR__", skills_dir)
+ds_tpl = ds_tpl.replace('"__SHARED_SKILLS_DIR__"', json.dumps(skills_dir))
 if os.environ.get("DEEPSEEK_MODEL"):
-    ds_tpl = ds_tpl.replace('default: "deepseek-reasoner"', f'default: "{os.environ["DEEPSEEK_MODEL"]}"')
+    ds_tpl = ds_tpl.replace(
+        'default: "deepseek-reasoner"',
+        f'default: {json.dumps(os.environ["DEEPSEEK_MODEL"])}',
+    )
 if os.environ.get("DEEPSEEK_BASE_URL"):
-    ds_tpl = ds_tpl.replace('base_url: "https://api.deepseek.com/v1"', f'base_url: "{os.environ["DEEPSEEK_BASE_URL"]}"')
+    ds_tpl = ds_tpl.replace(
+        'base_url: "https://api.deepseek.com/v1"',
+        f'base_url: {json.dumps(os.environ["DEEPSEEK_BASE_URL"])}',
+    )
 (ds_dir / "config.yaml").write_text(ds_tpl, encoding="utf-8")
 
 glm_tpl = (script_dir / "profile-glm-auditor.config.yaml").read_text(encoding="utf-8")
-glm_tpl = glm_tpl.replace("__SHARED_SKILLS_DIR__", skills_dir)
+glm_tpl = glm_tpl.replace('"__SHARED_SKILLS_DIR__"', json.dumps(skills_dir))
 glm_model = os.environ.get("GLM_MODEL") or "glm-4.7"
 glm_base = (os.environ.get("GLM_BASE_URL") or "").strip()
 glm_provider = (os.environ.get("GLM_PROVIDER") or ("custom" if glm_base else "zai")).strip()
 if glm_base:
-    model_block = f'  provider: "{glm_provider}"\n  base_url: "{glm_base}"\n  default: "{glm_model}"'
+    model_block = (
+        f"  provider: {json.dumps(glm_provider)}\n"
+        f"  base_url: {json.dumps(glm_base)}\n"
+        f"  default: {json.dumps(glm_model)}"
+    )
 else:
-    model_block = f'  provider: "{glm_provider}"\n  default: "{glm_model}"'
+    model_block = (
+        f"  provider: {json.dumps(glm_provider)}\n"
+        f"  default: {json.dumps(glm_model)}"
+    )
 glm_tpl = glm_tpl.replace('  provider: "zai"\n  default: "glm-4.7"', model_block)
 (glm_dir / "config.yaml").write_text(glm_tpl, encoding="utf-8")
 PY
 
-cat > "${DEEPSEEK_DIR}/.env" <<EOF
+(
+  umask 077
+  cat > "${DEEPSEEK_DIR}/.env" <<EOF
 OPENAI_API_KEY=${DEEPSEEK_API_KEY:-}
 DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
 EOF
-chmod 600 "${DEEPSEEK_DIR}/.env"
-
-cat > "${GLM_DIR}/.env" <<EOF
+  cat > "${GLM_DIR}/.env" <<EOF
 GLM_API_KEY=${GLM_API_KEY:-}
 ZAI_API_KEY=${GLM_API_KEY:-}
 ZHIPUAI_API_KEY=${GLM_API_KEY:-}
 OPENAI_API_KEY=${GLM_API_KEY:-}
 EOF
-chmod 600 "${GLM_DIR}/.env"
+)
+chmod 600 "${DEEPSEEK_DIR}/.env" "${GLM_DIR}/.env"
 
 chmod +x "${SCRIPT_DIR}/run-nightly.sh" "${SCRIPT_DIR}/register-cron.sh"
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, Template
 from pydantic import ValidationError
 
 from clip_atlas.errors import AuditError
@@ -19,6 +20,34 @@ MIN_NAMED_CHAPTER_RATIO = 0.5
 ATLAS_DATA_RE = re.compile(
     r'<script\s+id="atlas-data"\s+type="application/json">(.*?)</script>',
     re.DOTALL,
+)
+ATLAS_NOTES_RE = re.compile(
+    r'<script\s+id="atlas-user-notes"\s+type="application/json">(.*?)</script>',
+    re.DOTALL,
+)
+SCRIPT_OR_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
+SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+OPEN_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)\b([^>]*)>", re.IGNORECASE)
+INLINE_EVENT_ATTR_RE = re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
+JSON_SCRIPT_TYPE_RE = re.compile(r"""\btype\s*=\s*["']application/json["']""", re.IGNORECASE)
+MAX_INLINE_JS_SCRIPTS = 5
+HTML_XSS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"<[^>]*\bon[a-z]+\s*=", re.IGNORECASE), "Inline HTML event handler"),
+    (
+        re.compile(
+            r"""\b(?:href|src|action|data)\s*=\s*["']?\s*(?:javascript|vbscript)\s*:""",
+            re.IGNORECASE,
+        ),
+        "Active script URI in HTML attribute",
+    ),
+    (
+        re.compile(
+            r"""\b(?:href|src|action|data)\s*=\s*["']?\s*data\s*:\s*"""
+            r"(?:text/html|text/javascript|application/javascript|image/svg\+xml)",
+            re.IGNORECASE,
+        ),
+        "Active data: URI in HTML attribute",
+    ),
 )
 WEBP_DATA_URI_RE = re.compile(r"data:image/webp;base64,[A-Za-z0-9+/=]+")
 EXTERNAL_REF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -68,7 +97,7 @@ LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$-]+"), "UNC path"),
     (
         re.compile(
-            r"(?<![A-Za-z0-9_:/])/(?:Users|home|root|opt|mnt|tmp|var|private|Volumes|etc)/[A-Za-z0-9_.-]+/"
+            r"(?<![A-Za-z0-9_:/])/(?:Users|home|root|opt|mnt|tmp|var|private|Volumes|etc)/[A-Za-z0-9_.-]+"
         ),
         "POSIX local path",
     ),
@@ -107,11 +136,44 @@ def _check_embedded_json(html_text: str) -> AtlasDocument:
         raise AuditError(f"Invalid AtlasDocument contract in atlas-data: {exc}") from exc
 
 
+def _check_user_notes_json(html_text: str) -> None:
+    matches = list(ATLAS_NOTES_RE.finditer(html_text))
+    if len(matches) > 1:
+        raise AuditError(f"Expected at most 1 atlas-user-notes JSON block, found {len(matches)}.")
+    if not matches:
+        return
+    raw_notes = matches[0].group(1)
+    if "<" in raw_notes:
+        raise AuditError("Unescaped '<' character found inside atlas-user-notes JSON block.")
+    try:
+        parsed = json.loads(raw_notes)
+    except json.JSONDecodeError as exc:
+        raise AuditError(f"Invalid atlas-user-notes JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise AuditError("atlas-user-notes payload must be a JSON object.")
+
+
+def _check_markup_xss(html_text: str) -> None:
+    for open_match in OPEN_SCRIPT_STYLE_RE.finditer(html_text):
+        if INLINE_EVENT_ATTR_RE.search(open_match.group(1)):
+            raise AuditError("Unsafe inline event handler on <script>/<style> tag.")
+    js_blocks = 0
+    for script_match in SCRIPT_TAG_RE.finditer(html_text):
+        attrs, body = script_match.group(1), script_match.group(2)
+        if JSON_SCRIPT_TYPE_RE.search(attrs):
+            continue
+        js_blocks += 1
+        if js_blocks > MAX_INLINE_JS_SCRIPTS or not body.lstrip().startswith('"use strict";'):
+            raise AuditError("Unauthorized or non-strict inline <script> block detected.")
+    markup_only = SCRIPT_OR_STYLE_RE.sub("", html_text)
+    for pattern, label in HTML_XSS_PATTERNS:
+        if pattern.search(markup_only):
+            raise AuditError(f"Unsafe HTML XSS construct detected: {label}")
+
+
 def _check_chapters_quality(doc: AtlasDocument) -> None:
     if not doc.cues:
         return
-    if not doc.chapters:
-        raise AuditError("Non-empty transcript must contain at least 1 chapter.")
     named = sum(
         1 for ch in doc.chapters if ch.title.strip() and not GENERIC_CHAPTER_RE.match(ch.title)
     )
@@ -130,6 +192,8 @@ def audit_html(html_text: str) -> AtlasDocument:
         raise AuditError("Generated HTML is missing <!DOCTYPE html> declaration.")
 
     doc = _check_embedded_json(html_text)
+    _check_user_notes_json(html_text)
+    _check_markup_xss(html_text)
     _check_chapters_quality(doc)
 
     html_without_data = ATLAS_DATA_RE.sub(
@@ -148,24 +212,32 @@ def audit_html(html_text: str) -> AtlasDocument:
     return doc
 
 
-def render_html(doc: AtlasDocument, output_path: Path | None = None) -> str:
-    """Render AtlasDocument into a zero-XSS single-file HTML and audit it."""
+@functools.lru_cache(maxsize=1)
+def _load_render_assets() -> tuple[Template, dict[str, str]]:
     env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)), autoescape=True)
     template = env.get_template("base.html")
-
     js_dir = TEMPLATES_DIR / "js"
+    static_ctx = {
+        "style_css": (TEMPLATES_DIR / "style.css").read_text(encoding="utf-8"),
+        "js_fingerprint": (js_dir / "fingerprint.js").read_text(encoding="utf-8"),
+        "js_search": (js_dir / "search.js").read_text(encoding="utf-8"),
+        "js_player": (js_dir / "player.js").read_text(encoding="utf-8"),
+        "js_notes": (js_dir / "notes.js").read_text(encoding="utf-8"),
+        "js_views": (js_dir / "views.js").read_text(encoding="utf-8"),
+    }
+    return template, static_ctx
+
+
+def render_html(doc: AtlasDocument, output_path: Path | None = None) -> str:
+    """Render AtlasDocument into a zero-XSS single-file HTML and audit it."""
+    template, static_ctx = _load_render_assets()
     raw_json = doc.model_dump_json()
     safe_json = escape_json_for_html(raw_json)
 
     html = template.render(
         title=doc.title,
-        style_css=(TEMPLATES_DIR / "style.css").read_text(encoding="utf-8"),
         atlas_json=safe_json,
-        js_fingerprint=(js_dir / "fingerprint.js").read_text(encoding="utf-8"),
-        js_search=(js_dir / "search.js").read_text(encoding="utf-8"),
-        js_player=(js_dir / "player.js").read_text(encoding="utf-8"),
-        js_notes=(js_dir / "notes.js").read_text(encoding="utf-8"),
-        js_views=(js_dir / "views.js").read_text(encoding="utf-8"),
+        **static_ctx,
     )
     audit_html(html)
     if output_path is not None:

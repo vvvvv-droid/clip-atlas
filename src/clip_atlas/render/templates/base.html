@@ -14,9 +14,11 @@
       <span id="doc-meta" class="meta"></span>
     </div>
     <div class="controls">
-      <input id="search-input" type="search" placeholder="搜索字幕（支持中英混合检索）..." aria-label="Search transcript">
+      <input id="search-input" type="search" placeholder="搜索字幕（按 / 聚焦，支持中英混合）..." aria-label="Search transcript">
+      <button id="toggle-follow-btn" type="button" class="btn active">跟随播放</button>
       <button id="toggle-stars-btn" type="button" class="btn">仅看星标</button>
       <button id="toggle-wall-btn" type="button" class="btn">剧照墙</button>
+      <button id="export-html-btn" type="button" class="btn">导出批注</button>
       <label class="btn file-btn">挂载媒体<input id="file-input" type="file" accept="video/*,audio/*" hidden></label>
       <label class="btn file-btn">匹配文件夹<input id="dir-input" type="file" webkitdirectory hidden></label>
       <button id="fs-picker-btn" type="button" class="btn hidden">目录授权</button>
@@ -37,7 +39,7 @@
           <button id="rate-down-btn" type="button" class="btn-sm">-0.25x</button>
           <span id="rate-display" class="rate-badge">1.00x</span>
           <button id="rate-up-btn" type="button" class="btn-sm">+0.25x</button>
-          <span class="hint">快捷键: Space 播放/暂停 · J/L ±5s · K 暂停</span>
+          <span class="hint">快捷键: Space/K 播放暂停 · J/L ±5s · [/] 倍速 · / 搜索</span>
         </div>
       </div>
 

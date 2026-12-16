@@ -44,24 +44,37 @@ class _RawEntry:
     lines: list[str]
 
 
+def _decode_with_bom(raw: bytes) -> str | None:
+    bom_map = (
+        ((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"), "utf-32"),
+        ((b"\xef\xbb\xbf",), "utf-8-sig"),
+        ((b"\xff\xfe", b"\xfe\xff"), "utf-16"),
+    )
+    for prefixes, encoding in bom_map:
+        if raw.startswith(prefixes):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                logger.debug("Corrupt %s BOM payload; falling back to charset probe.", encoding)
+                return None
+    return None
+
+
 def decode_subtitle_bytes(raw: bytes) -> str:
     """Detect encoding (including UTF-8/16/32 BOMs and GBK/Shift-JIS) and decode cleanly."""
     if not raw or not raw.strip():
         raise InputError("Subtitle file is empty.")
-    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        return raw.decode("utf-32")
-    if raw.startswith(b"\xef\xbb\xbf"):
-        return raw.decode("utf-8-sig")
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        logger.debug("Subtitle is not pure UTF-8; probing charset.")
-    match = charset_normalizer.from_bytes(raw).best()
-    if match is not None:
-        return str(match)
-    return raw.decode("gb18030", errors="replace")
+    decoded = _decode_with_bom(raw)
+    if decoded is None:
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            logger.debug("Subtitle is not pure UTF-8; probing charset.")
+            match = charset_normalizer.from_bytes(raw).best()
+            decoded = str(match) if match is not None else raw.decode("gb18030", errors="replace")
+    if not decoded.strip():
+        raise InputError("Subtitle file is empty.")
+    return decoded
 
 
 def _clean_text_lines(raw_text: str) -> list[str]:
@@ -173,7 +186,11 @@ def _merge_short_fragments(cues: list[Cue]) -> list[Cue]:
             )
         else:
             merged.append(cue)
-    return [cue.model_copy(update={"id": i}) for i, cue in enumerate(merged)]
+    if len(merged) == len(cues):
+        return merged
+    return [
+        cue if cue.id == i else cue.model_copy(update={"id": i}) for i, cue in enumerate(merged)
+    ]
 
 
 def _load_pysubs2(precleaned: str, suffix: str) -> pysubs2.SSAFile:

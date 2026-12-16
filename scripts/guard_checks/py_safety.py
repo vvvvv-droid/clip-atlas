@@ -19,8 +19,10 @@ def _is_broad_exception_type(exc_type: ast.expr | None) -> bool:
     broad = {"Exception", "BaseException"}
     if isinstance(exc_type, ast.Name):
         return exc_type.id in broad
+    if isinstance(exc_type, ast.Attribute):
+        return exc_type.attr in broad
     if isinstance(exc_type, ast.Tuple):
-        return any(isinstance(elt, ast.Name) and elt.id in broad for elt in exc_type.elts)
+        return any(_is_broad_exception_type(elt) for elt in exc_type.elts)
     return False
 
 
@@ -122,12 +124,15 @@ def test_func_has_assertion(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -
     return False
 
 
-def _check_subprocess_call(node: ast.Call, rel_posix: str, lineno: int) -> list[str]:
+def _check_subprocess_call(
+    node: ast.Call, rel_posix: str, lineno: int, aliases: dict[str, str] | None = None
+) -> list[str]:
     func = node.func
+    alias_map = aliases or {}
     if not (
         isinstance(func, ast.Attribute)
         and isinstance(func.value, ast.Name)
-        and func.value.id == "subprocess"
+        and (func.value.id == "subprocess" or alias_map.get(func.value.id) == "subprocess")
     ):
         return []
     if func.attr in FORBIDDEN_SUBPROCESS_ATTRS:
@@ -145,26 +150,34 @@ def _check_subprocess_call(node: ast.Call, rel_posix: str, lineno: int) -> list[
     if not (isinstance(err_mode, ast.Constant) and err_mode.value == "replace"):
         errs.append(f"subprocess.run missing errors='replace' in {rel_posix}:{lineno}")
     shell_kw = kw.get("shell")
-    if isinstance(shell_kw, ast.Constant) and shell_kw.value is True:
-        errs.append(f"subprocess.run shell=True forbidden in {rel_posix}:{lineno}")
+    if shell_kw is not None and not (
+        isinstance(shell_kw, ast.Constant) and shell_kw.value is False
+    ):
+        errs.append(f"subprocess.run non-False shell= forbidden in {rel_posix}:{lineno}")
     return errs
 
 
-def _check_forbidden_attr_or_call(node: ast.AST, rel_posix: str, lineno: int) -> list[str]:
+def _check_forbidden_attr_or_call(
+    node: ast.AST, rel_posix: str, lineno: int, aliases: dict[str, str] | None = None
+) -> list[str]:
     errs: list[str] = []
+    alias_map = aliases or {}
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
         if node.attr == "Any":
             errs.append(f"Explicit *.Any forbidden in {rel_posix}:{lineno}")
-        if node.value.id == "os" and node.attr in {"system", "popen"}:
+        is_os = node.value.id == "os" or alias_map.get(node.value.id) == "os"
+        if is_os and node.attr in {"system", "popen"}:
             errs.append(f"os.{node.attr} forbidden in {rel_posix}:{lineno}")
     if isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec", "compile"}:
             errs.append(f"Dynamic {node.func.id}() forbidden in {rel_posix}:{lineno}")
-        errs.extend(_check_subprocess_call(node, rel_posix, lineno))
+        errs.extend(_check_subprocess_call(node, rel_posix, lineno, aliases))
     return errs
 
 
-def check_common_node_safety(node: ast.AST, rel_posix: str) -> list[str]:
+def check_common_node_safety(
+    node: ast.AST, rel_posix: str, aliases: dict[str, str] | None = None
+) -> list[str]:
     errs: list[str] = []
     lineno = getattr(node, "lineno", 0)
     if isinstance(node, ast.ImportFrom):
@@ -185,12 +198,14 @@ def check_common_node_safety(node: ast.AST, rel_posix: str) -> list[str]:
                     errs.append(
                         f"Direct 'from os import {alias.name}' forbidden in {rel_posix}:{lineno}"
                     )
-    errs.extend(_check_forbidden_attr_or_call(node, rel_posix, lineno))
+    errs.extend(_check_forbidden_attr_or_call(node, rel_posix, lineno, aliases))
     return errs
 
 
-def check_src_node_safety(node: ast.AST, rel_posix: str) -> list[str]:
-    errs = check_common_node_safety(node, rel_posix)
+def check_src_node_safety(
+    node: ast.AST, rel_posix: str, aliases: dict[str, str] | None = None
+) -> list[str]:
+    errs = check_common_node_safety(node, rel_posix, aliases)
     lineno = getattr(node, "lineno", 0)
     if isinstance(node, ast.ExceptHandler) and is_silent_except_handler(node):
         errs.append(f"Silent or bare except forbidden in {rel_posix}:{lineno}")

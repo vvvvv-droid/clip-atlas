@@ -102,7 +102,7 @@ def _validate_subtitles(subtitle_paths: list[Path]) -> list[Path]:
         if sub.suffix.lower() not in SUBTITLE_EXTS:
             raise InputError(f"Unsupported subtitle extension '{sub.suffix}': {sub.name}")
         resolved.append(sub.resolve())
-    return resolved
+    return list(dict.fromkeys(resolved))
 
 
 def load_local_source(
@@ -122,19 +122,18 @@ def load_local_source(
         resolved_media = media_path.resolve()
         fingerprint = compute_file_fingerprint(resolved_media)
 
-    if subtitle_paths:
-        resolved_subs = _validate_subtitles(subtitle_paths)
-    elif resolved_media is not None:
-        resolved_subs = _discover_sibling_subtitles(resolved_media)
+    if resolved_media is not None:
+        resolved_subs = (
+            _validate_subtitles(subtitle_paths)
+            if subtitle_paths
+            else _discover_sibling_subtitles(resolved_media)
+        )
+        default_title = resolved_media.stem
     else:
-        resolved_subs = []
+        resolved_subs = _validate_subtitles(subtitle_paths or [])
+        default_title = resolved_subs[0].stem
 
     source_kind = _classify_source_kind(resolved_media)
-    default_title = (
-        resolved_media.stem
-        if resolved_media is not None
-        else (resolved_subs[0].stem if resolved_subs else "Untitled")
-    )
     logger.info(
         "Loaded local source kind=%s media=%s subs=%d",
         source_kind.value,
