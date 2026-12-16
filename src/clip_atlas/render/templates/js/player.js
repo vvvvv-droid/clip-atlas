@@ -4,6 +4,7 @@
   let mediaEl = null;
   let objectUrl = null;
   let docRef = null;
+  let currentRate = 1.0;
 
   function formatTimestamp(ms) {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -16,58 +17,51 @@
   }
 
   function buildExternalJumpUrl(sourceUrl, ms) {
-    if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) {
+    if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) return null;
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    try {
+      const parsed = new URL(sourceUrl);
+      parsed.searchParams.set("t", String(sec));
+      return parsed.toString();
+    } catch (_err) {
       return null;
     }
-    const sec = Math.max(0, Math.floor(ms / 1000));
-    const sep = sourceUrl.includes("?") ? "&" : "?";
-    return sourceUrl + sep + "t=" + String(sec);
   }
 
   function updateStatus(text) {
     const el = document.getElementById("player-status");
-    if (el) {
-      el.textContent = text;
-    }
+    if (el) el.textContent = text;
   }
 
   function mountLocalFile(file) {
     const stage = document.getElementById("drop-zone");
     const controls = document.getElementById("player-controls");
-    if (!stage || !docRef) {
-      return;
-    }
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-    }
+    if (!stage || !docRef) return;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = URL.createObjectURL(file);
     const isAudio =
-      docRef.source_kind === "local_audio" || (file.type && file.type.startsWith("audio/"));
+      docRef.source_kind === "local_audio" || Boolean(file.type && file.type.startsWith("audio/"));
     mediaEl = document.createElement(isAudio ? "audio" : "video");
     mediaEl.className = "media-el";
     mediaEl.controls = true;
     mediaEl.src = objectUrl;
-    while (stage.firstChild) {
-      stage.removeChild(stage.firstChild);
-    }
+    mediaEl.playbackRate = currentRate;
+    while (stage.firstChild) stage.removeChild(stage.firstChild);
     stage.appendChild(mediaEl);
-    if (controls) {
-      controls.classList.remove("hidden");
-    }
+    if (controls) controls.classList.remove("hidden");
+    const badge = document.getElementById("rate-display");
+    if (badge) badge.textContent = currentRate.toFixed(2) + "x";
+    updateStatus("已挂载本地媒体: " + (file.name || "media"));
   }
 
   async function matchFileList(fileList) {
-    if (!docRef || !fileList || fileList.length === 0) {
-      return;
-    }
+    if (!docRef || !fileList || fileList.length === 0) return;
     const targetFp = docRef.fingerprint || {};
     const targetName = docRef.media_filename || "";
     const files = Array.from(fileList);
     for (let i = 0; i < files.length; i += 1) {
       const f = files[i];
-      if (targetFp.file_size > 0 && f.size !== targetFp.file_size) {
-        continue;
-      }
+      if (targetFp.file_size > 0 && f.size !== targetFp.file_size) continue;
       if (targetFp.edge_fnv1a_hex && CA.fingerprint) {
         const computed = await CA.fingerprint.computeFileFingerprint(f);
         if (computed.edge_fnv1a_hex === targetFp.edge_fnv1a_hex) {
@@ -88,10 +82,15 @@
 
   function seekTo(ms) {
     if (mediaEl) {
-      mediaEl.currentTime = Math.max(0, ms / 1000);
-      mediaEl.play().catch(() => {
-        updateStatus("已跳转到 " + formatTimestamp(ms) + "，请点击播放按钮继续。");
-      });
+      const targetSec = Math.max(0, ms / 1000);
+      const applySeek = () => {
+        mediaEl.currentTime = targetSec;
+        mediaEl.play().catch(() => {
+          updateStatus("已跳转到 " + formatTimestamp(ms) + "，请点击播放按钮继续。");
+        });
+      };
+      if (mediaEl.readyState >= 1) applySeek();
+      else mediaEl.addEventListener("loadedmetadata", applySeek, { once: true });
       return;
     }
     if (docRef && docRef.source_url) {
@@ -105,22 +104,16 @@
   }
 
   function changeRate(delta) {
-    if (!mediaEl) {
-      return;
-    }
-    const next = Math.min(2.5, Math.max(0.75, Math.round((mediaEl.playbackRate + delta) * 100) / 100));
-    mediaEl.playbackRate = next;
+    if (!mediaEl) return;
+    currentRate = Math.min(2.5, Math.max(0.75, Math.round((currentRate + delta) * 100) / 100));
+    mediaEl.playbackRate = currentRate;
     const badge = document.getElementById("rate-display");
-    if (badge) {
-      badge.textContent = next.toFixed(2) + "x";
-    }
+    if (badge) badge.textContent = currentRate.toFixed(2) + "x";
   }
 
   function renderUnmountedCover() {
     const stage = document.getElementById("drop-zone");
-    if (!stage || !docRef) {
-      return;
-    }
+    if (!stage || !docRef) return;
     if (docRef.keyframes && docRef.keyframes.length > 0) {
       const img = document.createElement("img");
       img.className = "cover-img";
@@ -136,26 +129,37 @@
     }
   }
 
-  function initPlayer(doc) {
-    docRef = doc;
-    renderUnmountedCover();
+  function handleKeydown(ev) {
+    const tgt = ev.target;
+    const isEditing =
+      tgt && (/INPUT|TEXTAREA|SELECT/.test(tgt.tagName || "") || tgt.isContentEditable);
+    if (!mediaEl || isEditing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.code === "Space" || ev.key === "k" || ev.key === "K") {
+      ev.preventDefault();
+      if (mediaEl.paused) mediaEl.play().catch(() => {});
+      else mediaEl.pause();
+    } else if (ev.key === "j" || ev.key === "J") {
+      mediaEl.currentTime = Math.max(0, mediaEl.currentTime - 5);
+    } else if (ev.key === "l" || ev.key === "L") {
+      const nextTime = mediaEl.currentTime + 5;
+      mediaEl.currentTime = Number.isFinite(mediaEl.duration)
+        ? Math.min(mediaEl.duration, nextTime)
+        : nextTime;
+    }
+  }
+
+  function bindFilePickers() {
     const fileInput = document.getElementById("file-input");
     const dirInput = document.getElementById("dir-input");
     const dropZone = document.getElementById("drop-zone");
-    const fsBtn = document.getElementById("fs-picker-btn");
-
     if (fileInput) {
       fileInput.addEventListener("change", (ev) => {
-        if (ev.target && ev.target.files && ev.target.files[0]) {
-          mountLocalFile(ev.target.files[0]);
-        }
+        if (ev.target && ev.target.files && ev.target.files[0]) mountLocalFile(ev.target.files[0]);
       });
     }
     if (dirInput) {
       dirInput.addEventListener("change", (ev) => {
-        if (ev.target && ev.target.files) {
-          matchFileList(ev.target.files);
-        }
+        if (ev.target && ev.target.files) matchFileList(ev.target.files);
       });
     }
     if (dropZone) {
@@ -172,6 +176,10 @@
         }
       });
     }
+  }
+
+  function bindDirectoryAndRateControls() {
+    const fsBtn = document.getElementById("fs-picker-btn");
     if (fsBtn && window.isSecureContext && "showDirectoryPicker" in window) {
       fsBtn.classList.remove("hidden");
       fsBtn.addEventListener("click", async () => {
@@ -179,9 +187,7 @@
           const handle = await window.showDirectoryPicker();
           const collected = [];
           for await (const entry of handle.values()) {
-            if (entry.kind === "file") {
-              collected.push(await entry.getFile());
-            }
+            if (entry.kind === "file") collected.push(await entry.getFile());
           }
           await matchFileList(collected);
         } catch (_err) {
@@ -191,30 +197,21 @@
     }
     const downBtn = document.getElementById("rate-down-btn");
     const upBtn = document.getElementById("rate-up-btn");
-    if (downBtn) {
-      downBtn.addEventListener("click", () => changeRate(-0.25));
-    }
-    if (upBtn) {
-      upBtn.addEventListener("click", () => changeRate(0.25));
-    }
-    document.addEventListener("keydown", (ev) => {
-      if (!mediaEl || (ev.target && /INPUT|TEXTAREA/.test(ev.target.tagName))) {
-        return;
-      }
-      if (ev.code === "Space" || ev.key === "k" || ev.key === "K") {
-        ev.preventDefault();
-        if (mediaEl.paused) {
-          mediaEl.play().catch(() => {});
-        } else {
-          mediaEl.pause();
-        }
-      } else if (ev.key === "j" || ev.key === "J") {
-        mediaEl.currentTime = Math.max(0, mediaEl.currentTime - 5);
-      } else if (ev.key === "l" || ev.key === "L") {
-        mediaEl.currentTime = Math.min(mediaEl.duration || 0, mediaEl.currentTime + 5);
-      }
-    });
+    if (downBtn) downBtn.addEventListener("click", () => changeRate(-0.25));
+    if (upBtn) upBtn.addEventListener("click", () => changeRate(0.25));
+  }
+
+  function initPlayer(doc) {
+    docRef = doc;
+    renderUnmountedCover();
+    bindFilePickers();
+    bindDirectoryAndRateControls();
+    document.addEventListener("keydown", handleKeydown);
   }
 
   CA.player = { formatTimestamp, buildExternalJumpUrl, initPlayer, seekTo };
-})(window.ClipAtlas = window.ClipAtlas || {});
+})(
+  typeof window !== "undefined"
+    ? (window.ClipAtlas = window.ClipAtlas || {})
+    : (globalThis.ClipAtlas = globalThis.ClipAtlas || {})
+);

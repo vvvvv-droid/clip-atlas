@@ -3,237 +3,245 @@
 ((CA) => {
   const PAGE_SIZE = 200;
 
+  function extractHighlightTerms(query) {
+    const rawTerms =
+      CA.search && typeof CA.search.splitQueryTerms === "function"
+        ? CA.search.splitQueryTerms(query)
+        : (query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return Array.from(new Set(rawTerms)).sort((a, b) => b.length - a.length);
+  }
+
   function appendHighlightedText(container, text, query) {
     const raw = text || "";
-    const terms = (query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = extractHighlightTerms(query);
     if (terms.length === 0) {
       container.textContent = raw;
       return;
     }
     const lower = raw.toLowerCase();
-    const firstTerm = terms[0];
     let pos = 0;
     while (pos < raw.length) {
-      const hit = lower.indexOf(firstTerm, pos);
-      if (hit === -1) {
+      let bestHit = -1;
+      let bestLen = 0;
+      for (let t = 0; t < terms.length; t += 1) {
+        const hit = lower.indexOf(terms[t], pos);
+        const wins = bestHit === -1 || hit < bestHit || (hit === bestHit && terms[t].length > bestLen);
+        if (hit !== -1 && wins) {
+          bestHit = hit;
+          bestLen = terms[t].length;
+        }
+      }
+      if (bestHit === -1) {
         container.appendChild(document.createTextNode(raw.slice(pos)));
         break;
       }
-      if (hit > pos) {
-        container.appendChild(document.createTextNode(raw.slice(pos, hit)));
-      }
-      const mark = document.createElement("mark");
-      mark.textContent = raw.slice(hit, hit + firstTerm.length);
-      container.appendChild(mark);
-      pos = hit + firstTerm.length;
+      if (bestHit > pos) container.appendChild(document.createTextNode(raw.slice(pos, bestHit)));
+      container.appendChild(el("mark", "", raw.slice(bestHit, bestHit + bestLen)));
+      pos = bestHit + bestLen;
     }
+  }
+
+  function clearEl(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
   }
 
   function renderChapters(doc, onSelectChapter) {
     const list = document.getElementById("chapter-list");
-    if (!list) {
-      return;
-    }
-    while (list.firstChild) {
-      list.removeChild(list.firstChild);
-    }
-    const chapters = doc.chapters || [];
-    for (let i = 0; i < chapters.length; i += 1) {
-      const ch = chapters[i];
-      const btn = document.createElement("button");
+    if (!list) return;
+    clearEl(list);
+    (doc.chapters || []).forEach((ch) => {
+      const btn = el("button", "chapter-item");
       btn.type = "button";
-      btn.className = "chapter-item";
-      const timeSpan = document.createElement("span");
-      timeSpan.className = "chapter-time";
-      timeSpan.textContent = CA.player.formatTimestamp(ch.start_ms);
-      const titleSpan = document.createElement("span");
-      titleSpan.textContent = ch.title;
-      btn.appendChild(timeSpan);
-      btn.appendChild(titleSpan);
-      btn.addEventListener("click", () => onSelectChapter(ch));
+      btn.dataset.chapterId = String(ch.id);
+      btn.appendChild(el("span", "chapter-time", CA.player.formatTimestamp(ch.start_ms)));
+      btn.appendChild(el("span", "", ch.title));
+      btn.addEventListener("click", () => {
+        const prev = list.querySelector(".chapter-item.active");
+        if (prev) prev.classList.remove("active");
+        btn.classList.add("active");
+        onSelectChapter(ch);
+      });
       list.appendChild(btn);
-    }
+    });
   }
 
   function renderKeyframeWall(doc) {
     const wall = document.getElementById("keyframe-wall");
-    if (!wall) {
-      return;
-    }
-    while (wall.firstChild) {
-      wall.removeChild(wall.firstChild);
-    }
-    const frames = doc.keyframes || [];
-    for (let i = 0; i < frames.length; i += 1) {
-      const kf = frames[i];
-      const card = document.createElement("button");
+    if (!wall) return;
+    clearEl(wall);
+    (doc.keyframes || []).forEach((kf) => {
+      const card = el("button", "kf-card");
       card.type = "button";
-      card.className = "kf-card";
-      const img = document.createElement("img");
+      const img = el("img");
       img.src = kf.webp_base64;
       img.alt = "Keyframe " + String(kf.id);
-      const cap = document.createElement("div");
-      cap.className = "kf-cap";
-      cap.textContent = CA.player.formatTimestamp(kf.timestamp_ms);
       card.appendChild(img);
-      card.appendChild(cap);
+      card.appendChild(el("div", "kf-cap", CA.player.formatTimestamp(kf.timestamp_ms)));
       card.addEventListener("click", () => CA.player.seekTo(kf.timestamp_ms));
       wall.appendChild(card);
-    }
+    });
   }
 
-  function bootstrap() {
-    const dataNode = document.getElementById("atlas-data");
-    if (!dataNode || !dataNode.textContent) {
-      return;
+  function buildCueRow(cue, currentQuery, notesStore, onUnstar) {
+    const row = el("div", "cue-row");
+    row.dataset.cueId = String(cue.id);
+    const timeBtn = el("button", "cue-time", CA.player.formatTimestamp(cue.start_ms));
+    timeBtn.type = "button";
+    timeBtn.addEventListener("click", () => CA.player.seekTo(cue.start_ms));
+    const textWrap = el("div");
+    const primary = el("div", "cue-primary");
+    appendHighlightedText(primary, cue.text_primary, currentQuery);
+    textWrap.appendChild(primary);
+    if (cue.text_secondary) {
+      const secondary = el("div", "cue-secondary");
+      appendHighlightedText(secondary, cue.text_secondary, currentQuery);
+      textWrap.appendChild(secondary);
     }
-    const doc = JSON.parse(dataNode.textContent);
-    const metaEl = document.getElementById("doc-meta");
-    if (metaEl) {
-      const dur = CA.player.formatTimestamp(doc.duration_ms || 0);
-      metaEl.textContent =
-        dur + " · " + String((doc.chapters || []).length) + " 章节 · " + String((doc.cues || []).length) + " 条字幕";
-    }
+    const starred = notesStore.isStarred(cue.id);
+    const starBtn = el("button", starred ? "star-btn starred" : "star-btn", starred ? "★" : "☆");
+    starBtn.type = "button";
+    starBtn.setAttribute("aria-label", "Toggle star");
+    starBtn.addEventListener("click", () => {
+      const active = notesStore.toggleStar(cue.id);
+      starBtn.className = active ? "star-btn starred" : "star-btn";
+      starBtn.textContent = active ? "★" : "☆";
+      if (!active) onUnstar();
+    });
+    row.appendChild(timeBtn);
+    row.appendChild(textWrap);
+    row.appendChild(starBtn);
+    return row;
+  }
 
-    CA.player.initPlayer(doc);
-    const notesStore = CA.notes.createNotesStore(doc.doc_id);
-    const cues = doc.cues || [];
+  function createTranscriptView(cues, notesStore) {
     const cueMap = new Map(cues.map((c) => [c.id, c]));
     const searchIndex = CA.search.buildIndex(cues);
+    const state = { query: "", starsOnly: false, limit: PAGE_SIZE, rendered: 0, ids: [] };
 
-    let currentQuery = "";
-    let starsOnly = false;
-    let visibleLimit = PAGE_SIZE;
-
-    function renderCues() {
+    function flushDom(reset) {
       const list = document.getElementById("cue-list");
       const stats = document.getElementById("search-stats");
       const moreBtn = document.getElementById("load-more-btn");
-      if (!list) {
-        return;
+      if (!list) return;
+      if (reset) {
+        const matched = CA.search.searchIndex(searchIndex, state.query);
+        state.ids = state.starsOnly ? matched.filter((id) => notesStore.isStarred(id)) : matched;
+        state.rendered = 0;
+        clearEl(list);
       }
-      let matchedIds = CA.search.searchIndex(searchIndex, currentQuery);
-      if (starsOnly) {
-        matchedIds = matchedIds.filter((id) => notesStore.isStarred(id));
-      }
-      if (stats) {
-        stats.textContent = "显示 " + String(Math.min(visibleLimit, matchedIds.length)) + " / " + String(matchedIds.length) + " 条字幕";
-      }
+      const targetEnd = Math.min(state.limit, state.ids.length);
       const frag = document.createDocumentFragment();
-      const slice = matchedIds.slice(0, visibleLimit);
-      for (let i = 0; i < slice.length; i += 1) {
-        const cue = cueMap.get(slice[i]);
-        if (!cue) {
-          continue;
+      for (let i = state.rendered; i < targetEnd; i += 1) {
+        const cue = cueMap.get(state.ids[i]);
+        if (cue) {
+          frag.appendChild(
+            buildCueRow(cue, state.query, notesStore, () => {
+              if (state.starsOnly) flushDom(true);
+            })
+          );
         }
-        const row = document.createElement("div");
-        row.className = "cue-row";
-        row.dataset.cueId = String(cue.id);
-
-        const timeBtn = document.createElement("button");
-        timeBtn.type = "button";
-        timeBtn.className = "cue-time";
-        timeBtn.textContent = CA.player.formatTimestamp(cue.start_ms);
-        timeBtn.addEventListener("click", () => CA.player.seekTo(cue.start_ms));
-
-        const textWrap = document.createElement("div");
-        const primary = document.createElement("div");
-        primary.className = "cue-primary";
-        appendHighlightedText(primary, cue.text_primary, currentQuery);
-        textWrap.appendChild(primary);
-
-        if (cue.text_secondary) {
-          const secondary = document.createElement("div");
-          secondary.className = "cue-secondary";
-          appendHighlightedText(secondary, cue.text_secondary, currentQuery);
-          textWrap.appendChild(secondary);
-        }
-
-        const starBtn = document.createElement("button");
-        starBtn.type = "button";
-        starBtn.className = notesStore.isStarred(cue.id) ? "star-btn starred" : "star-btn";
-        starBtn.textContent = notesStore.isStarred(cue.id) ? "★" : "☆";
-        starBtn.setAttribute("aria-label", "Toggle star");
-        starBtn.addEventListener("click", () => {
-          const active = notesStore.toggleStar(cue.id);
-          starBtn.className = active ? "star-btn starred" : "star-btn";
-          starBtn.textContent = active ? "★" : "☆";
-          if (starsOnly && !active) {
-            renderCues();
-          }
-        });
-
-        row.appendChild(timeBtn);
-        row.appendChild(textWrap);
-        row.appendChild(starBtn);
-        frag.appendChild(row);
-      }
-      while (list.firstChild) {
-        list.removeChild(list.firstChild);
       }
       list.appendChild(frag);
-      if (moreBtn) {
-        if (matchedIds.length > visibleLimit) {
-          moreBtn.classList.remove("hidden");
-        } else {
-          moreBtn.classList.add("hidden");
-        }
-      }
+      state.rendered = targetEnd;
+      if (stats) stats.textContent = "显示 " + String(targetEnd) + " / " + String(state.ids.length) + " 条字幕";
+      if (moreBtn) moreBtn.classList.toggle("hidden", state.ids.length <= state.limit);
     }
 
-    renderChapters(doc, (ch) => {
-      CA.player.seekTo(ch.start_ms);
-    });
-    renderKeyframeWall(doc);
-    renderCues();
+    return { state, flushDom };
+  }
 
+  function jumpToChapter(ch, view) {
+    CA.player.seekTo(ch.start_ms);
+    if (!ch.cue_ids || ch.cue_ids.length === 0) return;
+    let targetPos = -1;
+    let targetId = ch.cue_ids[0];
+    for (let i = 0; i < ch.cue_ids.length; i += 1) {
+      const pos = view.state.ids.indexOf(ch.cue_ids[i]);
+      if (pos !== -1) {
+        targetPos = pos;
+        targetId = ch.cue_ids[i];
+        break;
+      }
+    }
+    if (targetPos >= view.state.limit) {
+      view.state.limit = targetPos + PAGE_SIZE;
+      view.flushDom(false);
+    }
+    const row = document.querySelector('.cue-row[data-cue-id="' + String(targetId) + '"]');
+    if (row && typeof row.scrollIntoView === "function") {
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  function bindToolbarControls(doc, view) {
     const searchInput = document.getElementById("search-input");
     if (searchInput) {
       const debounced = CA.search.debounce((val) => {
-        currentQuery = val;
-        visibleLimit = PAGE_SIZE;
-        renderCues();
+        view.state.query = val;
+        view.state.limit = PAGE_SIZE;
+        view.flushDom(true);
       }, 120);
-      searchInput.addEventListener("input", (ev) => {
-        debounced(ev.target ? ev.target.value : "");
-      });
+      searchInput.addEventListener("input", (ev) => debounced(ev.target ? ev.target.value : ""));
     }
-
     const starsBtn = document.getElementById("toggle-stars-btn");
     if (starsBtn) {
       starsBtn.addEventListener("click", () => {
-        starsOnly = !starsOnly;
-        starsBtn.classList.toggle("active", starsOnly);
-        visibleLimit = PAGE_SIZE;
-        renderCues();
+        view.state.starsOnly = !view.state.starsOnly;
+        starsBtn.classList.toggle("active", view.state.starsOnly);
+        view.state.limit = PAGE_SIZE;
+        view.flushDom(true);
       });
     }
-
     const wallBtn = document.getElementById("toggle-wall-btn");
     const wallEl = document.getElementById("keyframe-wall");
     if (wallBtn && wallEl) {
-      if (!doc.keyframes || doc.keyframes.length === 0) {
-        wallBtn.classList.add("hidden");
-      } else {
+      if (!doc.keyframes || doc.keyframes.length === 0) wallBtn.classList.add("hidden");
+      else {
         wallBtn.addEventListener("click", () => {
           wallEl.classList.toggle("hidden");
           wallBtn.classList.toggle("active", !wallEl.classList.contains("hidden"));
         });
       }
     }
-
     const moreBtn = document.getElementById("load-more-btn");
     if (moreBtn) {
       moreBtn.addEventListener("click", () => {
-        visibleLimit += PAGE_SIZE;
-        renderCues();
+        view.state.limit += PAGE_SIZE;
+        view.flushDom(false);
       });
     }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bootstrap);
-  } else {
-    bootstrap();
+  function bootstrap() {
+    const dataNode = document.getElementById("atlas-data");
+    if (!dataNode || !dataNode.textContent) return;
+    const doc = JSON.parse(dataNode.textContent);
+    const metaEl = document.getElementById("doc-meta");
+    if (metaEl) {
+      const chCount = String((doc.chapters || []).length);
+      const cueCount = String((doc.cues || []).length);
+      metaEl.textContent =
+        CA.player.formatTimestamp(doc.duration_ms || 0) + " · " + chCount + " 章节 · " + cueCount + " 条字幕";
+    }
+    CA.player.initPlayer(doc);
+    const notesStore = CA.notes.createNotesStore(doc.doc_id);
+    const view = createTranscriptView(doc.cues || [], notesStore);
+    renderChapters(doc, (ch) => jumpToChapter(ch, view));
+    renderKeyframeWall(doc);
+    view.flushDom(true);
+    bindToolbarControls(doc, view);
   }
-})(window.ClipAtlas = window.ClipAtlas || {});
+
+  CA.views = { appendHighlightedText, extractHighlightTerms };
+  if (typeof document !== "undefined") {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootstrap);
+    else bootstrap();
+  }
+})(typeof window !== "undefined" ? (window.ClipAtlas = window.ClipAtlas || {}) : (globalThis.ClipAtlas = globalThis.ClipAtlas || {}));
