@@ -82,6 +82,7 @@ def _clean_text_lines(raw_text: str) -> list[str]:
         BR_TAG_RE.sub("\n", raw_text)
         .replace("\\N", "\n")
         .replace("\\n", "\n")
+        .replace("\\h", " ")
         .replace("\r\n", "\n")
     )
     cleaned_lines: list[str] = []
