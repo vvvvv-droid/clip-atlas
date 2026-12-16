@@ -1,4 +1,4 @@
-# TASKS.md — clip-atlas 分阶段垂直切片任务清单（v3.0 生产硬化版）
+# TASKS.md — clip-atlas 分阶段垂直切片任务清单（v3.2 生产硬化版）
 
 **执行原则**：按 M1 → M2 → M3 顺序推进，每次只领 1 个独立任务；每个任务必须配套单元测试，提交代码 commit 后运行 `python scripts/guard.py --mode dev`（确认 `dirty=0`），将带 `code_tree` 与 `sig` 的 `GUARD_PROOF` 写入 `docs/HANDOFF.md` 再提交，并经 `python scripts/guard.py --verify-proof docs/HANDOFF.md` 返回 `[PASS]` 后才算完成。
 

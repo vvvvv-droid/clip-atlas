@@ -1,4 +1,4 @@
-# NIGHTLY_REPORT.md — 夜间独立审计与修复报告模板（v3.0）
+# NIGHTLY_REPORT.md — 夜间独立审计与修复报告模板（v3.2）
 
 - **日期 / 分支**：`nightly/YYYYMMDD`
 - **终审结论**：`VERDICT: APPROVE` 或 `VERDICT: REJECT`
