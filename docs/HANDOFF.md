@@ -13,6 +13,7 @@
   - `tests/unit/{test_hardening_v31,test_hardening_v32,test_coverage_and_perf}.py`、`tests/e2e/test_browser_file_protocol.py`、`docs/{DEFECT_LEDGER,SPEC,GUARD_AND_SETUP,HANDOFF}.md`、`AGENTS.md`、`README.md`
 - **红区变更 ADR**：v3.1 → v3.2 防屎山一致性与 VPS 双会话可靠性硬化（升级 `guard.py` 强制门面导入、全仓 `mypy --strict`、93% 分支覆盖红线与 Shell LF/语法门禁；`schema.py` 补齐空章节引用与单调性不变量；`vps/*` 增加 `set -a`、智谱 BigModel 自动切换、GLM 全仓零信任快照及 `EXIT trap` 自愈）。
 - **红区变更 ADR（2026-12-16 追加）**：CI 增加 concurrency 取消被取代的运行；AGENTS.md 新增 0.1 推送纪律，禁止未完成状态分批双推 main/dev。
+- **红区变更 ADR（2026-12-16 一致性查漏补缺）**：补齐 `vps/setup-vps.sh` 与 `vps/run-nightly.sh` 的 `GH_TOKEN` → `gh auth git-credential` 自动鉴权及 `register-cron.sh` 显式 `bash` 调用；同步 3 份 `skills/*/SKILL.md` 及 `docs/{GUARD_AND_SETUP,TASKS,NIGHTLY_REPORT}.md` 至 v3.2 完整红区与门禁规范；顺带清理 `.github/workflows/ci.yml` 第 12 行尾随空格（不改变 `code_tree`）。
 - **白天 `GUARD_PROOF`（须经 `python scripts/guard.py --verify-proof docs/HANDOFF.md` 验真）**：
   `GUARD_PROOF: sha=dd1702e | code_tree=d36ca2800997db76 | dirty=0 | mode=dev | utc=2026-12-16T03:57:29Z | tests=48 | branch_cov=98% | sig=c6039ad632298ad4`
 - **Pending / 已知未完事项（夜间禁止越权补写功能）**：

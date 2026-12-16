@@ -1,8 +1,8 @@
-# GUARD_AND_SETUP.md — clip-atlas v3.0 升级说明与初始化运维指南
+# GUARD_AND_SETUP.md — clip-atlas v3.2 升级说明与初始化运维指南
 
-本仓库已直接落盘 v3.0 生产硬化版的全部红区配置、机械执法脚本与 VPS Hermes 双会话编排。
+本仓库已落盘 v3.2 生产硬化版的全部红区配置、机械执法脚本与 VPS Hermes 双会话编排。
 
-## 1. 从 v2.3 到 v3.0 的 10 项核心硬化升级
+## 1. 从 v2.3 → v3.0 → v3.2 的核心硬化升级
 
 | 维度 | v2.3 原版隐患 | v3.0 生产硬化解法 |
 | :--- | :--- | :--- |
@@ -15,7 +15,8 @@
 | **CI 执法分流** | CI 固定跑 `--mode dev`，夜间 PR 越权不会在云端被拦 | `.github/workflows/ci.yml` 自动识别 `nightly/*` 分支并跑 `--mode ci-nightly --verify-proof` |
 | **VPS 双会话真隔离** | 仅 4 行 venv 命令，缺 Hermes 编排与防合谋硬隔离 | 交付完整 `vps/setup-vps.sh` + 双 Hermes Profile + `run-nightly.sh`（校验 GLM 零改码）+ Draft PR + 晨报推送 |
 | **Schema 契约** | `AtlasDocument` 漏检 `Keyframe.chapter_id` 与重复 ID；`compute_doc_id` 易随字幕重洗漂移 | `schema.py` v1.1 补齐唯一性/全引用校验与本地指纹优先 `doc_id` |
-| **体积预算与审计** | 静态 1.8MB 帧预算遇长字幕会破 2.5MB；`audit` 易漏 JSON 双反斜杠路径 | 动态剩余预算 `max(0, 2.5MB - overhead - 100KB)` + 原始/JSON 转义双路径泄露扫描 |
+| **体积预算与审计** | 静态 1.8MB 帧预算遇长字幕会破 2.5MB；`audit` 易漏 JSON 双反斜杠路径 | 动态剩余预算 `max(0, 2.5MB - overhead - 100KB)` + 骨架转义精确计量 + 全盘符/POSIX 路径泄露扫描 |
+| **v3.2 防屎山全仓一致性** | `mypy` 仅扫 `src/`；无门面导入/函数长度/Shell LF/JS 同构约束；VPS `git push` 未绑定 `GH_TOKEN` | 全仓 `mypy --strict`（含 `tests/` 与 `guard.py`）、93% 分支覆盖硬红线、门面与顶层导入 AST 强拦、`subprocess.run` 强校验、确定性 JS 词法器 + 同构 IIFE、Shell CRLF/`bash -n` 校验、VPS `gh auth setup-git` + `EXIT trap` 自愈与 GLM 全仓零信任快照 |
 
 ## 2. 本地 Windows（Antigravity + Neon）初始化
 

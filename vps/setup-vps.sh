@@ -37,13 +37,16 @@ if ! command -v node >/dev/null 2>&1 || [[ "$(node -v | sed 's/v//' | cut -d. -f
   sudo apt-get install -y nodejs
 fi
 
-# 3. GitHub CLI (gh)
+# 3. GitHub CLI (gh) & Git HTTPS credential wiring
 if ! command -v gh >/dev/null 2>&1; then
   sudo mkdir -p -m 755 /etc/apt/keyrings
   curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null
   sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
   sudo apt-get update -y && sudo apt-get install -y gh
+fi
+if [[ -n "${GH_TOKEN:-}" && "${GH_TOKEN}" != ghp_xxxx* ]]; then
+  GH_TOKEN="${GH_TOKEN}" gh auth setup-git || true
 fi
 
 # 4. Hermes Agent

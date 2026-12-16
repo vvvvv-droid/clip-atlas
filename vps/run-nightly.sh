@@ -91,7 +91,15 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
-git fetch origin "${DEV_BRANCH}"
+git_remote() {
+  if [[ -n "${GH_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
+    GH_TOKEN="${GH_TOKEN}" git -c credential.helper='!gh auth git-credential' "$@"
+  else
+    git "$@"
+  fi
+}
+
+git_remote fetch origin "${DEV_BRANCH}"
 NEED_DEV_RESTORE=1
 
 BRANCH="nightly/${UTC_DAY}"
@@ -197,7 +205,7 @@ fi
 
 # 6. Push branch & open Draft PR ONLY if fully approved and verified
 if [[ "${FINAL_GUARD_OK}" -eq 1 ]]; then
-  git push -u origin "${BRANCH}"
+  git_remote push -u origin "${BRANCH}"
   PR_URL="$(GH_TOKEN="${GH_TOKEN:-}" gh pr create \
     --draft \
     --base "${DEV_BRANCH}" \

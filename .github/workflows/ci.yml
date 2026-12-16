@@ -9,7 +9,7 @@ on:
 concurrency:
   group: clip-atlas-ci-${{ github.ref }}
   cancel-in-progress: true
-  
+
 jobs:
   guard:
     runs-on: ubuntu-latest

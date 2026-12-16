@@ -9,7 +9,7 @@ LOG_DIR="$HOME/.clip-atlas-logs"
 mkdir -p "${LOG_DIR}"
 
 TAG="# clip-atlas-v3-nightly"
-CRON_LINE="${SCHEDULE} ${SCRIPT_DIR}/run-nightly.sh ${ENV_FILE} >> ${LOG_DIR}/cron.log 2>&1 ${TAG}"
+CRON_LINE="${SCHEDULE} bash ${SCRIPT_DIR}/run-nightly.sh ${ENV_FILE} >> ${LOG_DIR}/cron.log 2>&1 ${TAG}"
 
 (crontab -l 2>/dev/null | grep -v "${TAG}" || true; echo "${CRON_LINE}") | crontab -
 echo "[register-cron] Active schedule:"
