@@ -3,7 +3,7 @@
 ## 当前状态
 - **阶段**: v3.5 基线镜像合入 + v3.6 全链路排雷、Playwright 真实浏览器 E2E 闭环与零信任 Hermes VPS 边界硬化完成
 - **分支**: `dev`
-- **验收基线**: `73 passed`（68 单元测试 + 5 Playwright 真实浏览器 E2E）｜**100.00% 语句覆盖率（1324/1324）与 100.00% 分支覆盖率（428/428）**（零 `# pragma: no cover`）｜`ruff` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜全 4 份 `.sh` 零 CRLF 且 `bash -n` 通过｜`scripts/**/*.py` 全部 ≤ 226L｜`js/*.js` 全部 ≤ 232L。
+- **验收基线**: `74 passed`（69 单元测试 + 5 Playwright 真实浏览器 E2E）｜**100.00% 语句覆盖率（1324/1324）与 100.00% 分支覆盖率（428/428）**（零 `# pragma: no cover`，双极端 PATH 环境 100% 环境无关）｜`ruff` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜全 4 份 `.sh` 零 CRLF 且 `bash -n` 通过｜`scripts/**/*.py` 全部 ≤ 226L｜`js/*.js` 全部 ≤ 232L。
 - **关键变更 (ADR)**:
   1. **合入 v3.5 性能硬化与模块化拆分**：完整镜像合入 `clip-atlas-v3.5-final-bugfixed-100cov-v2.zip`（含 `scripts/guard_checks/` 8 模块拆分、硬红线 `MAX_GUARD_MODULE_LINES = 260`、跨文档同步与前端契约门禁、18.1x pHash 去重与 2x 检索建索引提速、4 个运行时交互 Bug 修复）。
   2. **后端与审计零漏洞硬化 (`sources/local.py`, `ingest/media.py`, `ingest/subtitles.py`, `analyze/__init__.py`, `analyze/keyframes.py`, `analyze/segmenter.py`, `render/builder.py`, `cli.py`)**：
@@ -29,4 +29,4 @@
 3. 如准备推进 M2（`sources/ytdlp.py` / `sources/rss.py`），由白天 Antigravity 在 `dev` 立项开发，夜间仅做纯离线缺陷排雷与边界回归加固。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=9801e53 | code_tree=913ba136ebef77c2 | dirty=0 | mode=dev | utc=2026-12-16T12:38:41Z | tests=73 | branch_cov=100% | sig=2c1770728c9340b9
+GUARD_PROOF: sha=4780650 | code_tree=96644bf039d97c1f | dirty=0 | mode=dev | utc=2026-12-16T12:44:25Z | tests=74 | branch_cov=100% | sig=7c085b60d55765b0
