@@ -13,6 +13,9 @@ from clip_atlas.schema import Cue, MediaBundle, ParsedMedia, RawChapter, SourceK
 
 logger = logging.getLogger(__name__)
 FFPROBE_TIMEOUT_SEC = 30
+DUAL_TRACK_COUNT = 2
+BILINGUAL_SYNC_TOLERANCE_MS = 600
+MIN_DUAL_SYNC_RATIO = 0.5
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,49 @@ def probe_media(media_path: Path, ffprobe_bin: str = "ffprobe") -> MediaProbeRes
     )
 
 
+def _try_pair_dual_tracks(primary: list[Cue], secondary: list[Cue]) -> list[Cue] | None:
+    if not primary or not secondary:
+        return None
+    used_sec: set[int] = set()
+    paired: list[Cue] = []
+    matches = 0
+    sec_cursor = 0
+    for p_cue in primary:
+        while (
+            sec_cursor < len(secondary)
+            and secondary[sec_cursor].start_ms < p_cue.start_ms - BILINGUAL_SYNC_TOLERANCE_MS
+        ):
+            sec_cursor += 1
+        best_idx: int | None = None
+        best_delta = BILINGUAL_SYNC_TOLERANCE_MS + 1
+        for idx in range(sec_cursor, len(secondary)):
+            delta = abs(secondary[idx].start_ms - p_cue.start_ms)
+            if secondary[idx].start_ms > p_cue.start_ms + BILINGUAL_SYNC_TOLERANCE_MS:
+                break
+            if idx not in used_sec and delta < best_delta:
+                best_delta = delta
+                best_idx = idx
+        if best_idx is not None:
+            used_sec.add(best_idx)
+            s_cue = secondary[best_idx]
+            matches += 1
+            paired.append(
+                p_cue.model_copy(
+                    update={
+                        "end_ms": max(p_cue.end_ms, s_cue.end_ms),
+                        "text_secondary": s_cue.text_primary,
+                    }
+                )
+            )
+        else:
+            paired.append(p_cue)
+    min_len = min(len(primary), len(secondary))
+    if matches / min_len < MIN_DUAL_SYNC_RATIO:
+        return None
+    leftovers = [s for idx, s in enumerate(secondary) if idx not in used_sec]
+    return [*paired, *leftovers]
+
+
 def ingest_bundle(bundle: MediaBundle, ffprobe_bin: str = "ffprobe") -> ParsedMedia:
     """Stage 2 pipeline: probe media + parse and clean subtitles into ParsedMedia."""
     updated = bundle
@@ -158,15 +204,20 @@ def ingest_bundle(bundle: MediaBundle, ffprobe_bin: str = "ffprobe") -> ParsedMe
             }
         )
 
+    tracks = [parse_subtitle_file(Path(sub_str)) for sub_str in updated.subtitle_paths]
     all_cues: list[Cue] = []
-    any_bilingual = False
-    for sub_str in updated.subtitle_paths:
-        cues, is_bi = parse_subtitle_file(Path(sub_str))
-        all_cues.extend(cues)
-        any_bilingual = any_bilingual or is_bi
+    any_bilingual = any(is_bi for _, is_bi in tracks)
+    if len(tracks) == DUAL_TRACK_COUNT and not any_bilingual:
+        paired = _try_pair_dual_tracks(tracks[0][0], tracks[1][0])
+        if paired is not None:
+            all_cues = paired
+            any_bilingual = True
+    if not all_cues:
+        for cues, _ in tracks:
+            all_cues.extend(cues)
 
     all_cues.sort(key=lambda c: (c.start_ms, c.end_ms))
     reindexed = [c.model_copy(update={"id": i}) for i, c in enumerate(all_cues)]
     if updated.duration_ms == 0 and reindexed:
-        updated = updated.model_copy(update={"duration_ms": reindexed[-1].end_ms})
+        updated = updated.model_copy(update={"duration_ms": max(c.end_ms for c in reindexed)})
     return ParsedMedia(bundle=updated, is_bilingual=any_bilingual, cues=reindexed)

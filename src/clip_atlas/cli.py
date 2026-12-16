@@ -10,9 +10,9 @@ import typer
 
 from clip_atlas import __version__
 from clip_atlas.analyze import detect_ffmpeg_fps_mode
-from clip_atlas.errors import ClipAtlasError, InputError
+from clip_atlas.errors import AuditError, ClipAtlasError, InputError
 from clip_atlas.pipeline import BuildOptions, run_build_pipeline
-from clip_atlas.render import audit_html
+from clip_atlas.render import MAX_HTML_BYTES, audit_html
 
 app = typer.Typer(name="clip-atlas", help="Offline-first interactive video/podcast index builder.")
 SUBTITLE_EXTS = {".srt", ".vtt", ".ass", ".ssa"}
@@ -68,7 +68,16 @@ def audit(html_path: Annotated[Path, typer.Argument(help="Generated HTML file to
     try:
         if not html_path.is_file():
             raise InputError(f"HTML file not found: {html_path}")
-        doc = audit_html(html_path.read_text(encoding="utf-8"))
+        file_size = html_path.stat().st_size
+        if file_size > MAX_HTML_BYTES:
+            raise AuditError(
+                f"HTML file exceeds 2.5 MB limit ({file_size} > {MAX_HTML_BYTES} bytes)."
+            )
+        try:
+            html_text = html_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise AuditError(f"HTML file is not valid UTF-8: {exc}") from exc
+        doc = audit_html(html_text)
     except ClipAtlasError as exc:
         print(f"[AUDIT FAILED] {exc}", file=sys.stderr)
         raise typer.Exit(code=exc.exit_code) from exc

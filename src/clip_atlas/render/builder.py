@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
+from pydantic import ValidationError
 
 from clip_atlas.errors import AuditError
 from clip_atlas.schema import AtlasDocument
@@ -19,22 +20,57 @@ ATLAS_DATA_RE = re.compile(
     r'<script\s+id="atlas-data"\s+type="application/json">(.*?)</script>',
     re.DOTALL,
 )
+WEBP_DATA_URI_RE = re.compile(r"data:image/webp;base64,[A-Za-z0-9+/=]+")
 EXTERNAL_REF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r'<script[^>]+src=["\']https?://', re.IGNORECASE), "External <script src>"),
     (
-        re.compile(r'<link[^>]+rel=["\']stylesheet["\'][^>]+href=["\']https?://', re.IGNORECASE),
-        "External stylesheet <link>",
+        re.compile(r"<script[^>]+src\s*=\s*[\"']?(?:https?:)?//", re.IGNORECASE),
+        "External <script src>",
     ),
-    (re.compile(r'@import\s+url\(["\']?https?://', re.IGNORECASE), "External CSS @import"),
+    (
+        re.compile(r"<link[^>]+href\s*=\s*[\"']?(?:https?:)?//", re.IGNORECASE),
+        "External <link href>",
+    ),
+    (
+        re.compile(
+            r"<(?:iframe|img|audio|video|source|embed|track)[^>]+src\s*=\s*[\"']?(?:https?:)?//",
+            re.IGNORECASE,
+        ),
+        "External media/iframe src",
+    ),
+    (
+        re.compile(
+            r"<(?:object|base|form)[^>]+(?:data|href|action)\s*=\s*[\"']?(?:https?:)?//",
+            re.IGNORECASE,
+        ),
+        "External object/base/form URL",
+    ),
+    (
+        re.compile(r"\b(?:poster|srcset)\s*=\s*[\"']?[^\"'>]*(?:https?:)?//", re.IGNORECASE),
+        "External poster/srcset URL",
+    ),
+    (
+        re.compile(r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh", re.IGNORECASE),
+        "Meta refresh redirect",
+    ),
+    (
+        re.compile(r"@import\s+(?:url\()?[\"']?(?:https?:)?//", re.IGNORECASE),
+        "External CSS @import",
+    ),
+    (
+        re.compile(r"url\(\s*[\"']?(?:https?:)?//", re.IGNORECASE),
+        "External CSS url()",
+    ),
 )
 LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"[A-Za-z]:\\(?:Users|Documents|Windows|Program Files)", re.IGNORECASE),
-        "Win path",
-    ),
-    (re.compile(r"[A-Za-z]:\\\\(?:Users|Documents|Windows)", re.IGNORECASE), "Escaped Win path"),
+    (re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\[A-Za-z0-9_.\s\\-]+"), "Windows drive path"),
+    (re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\\\[A-Za-z0-9_.\s\\-]+"), "Escaped Windows path"),
     (re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$-]+"), "UNC path"),
-    (re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home)/[A-Za-z0-9_.-]+/"), "POSIX home path"),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9_:/])/(?:Users|home|root|opt|mnt|tmp|var|private)/[A-Za-z0-9_.-]+/"
+        ),
+        "POSIX local path",
+    ),
     (re.compile(r"file:///[A-Za-z:/]", re.IGNORECASE), "file:/// URI leak"),
 )
 GENERIC_CHAPTER_RE = re.compile(r"^(?:chapter|section)\s*\d+$", re.IGNORECASE)
@@ -52,17 +88,22 @@ def escape_json_for_html(payload_json: str) -> str:
 
 
 def _check_embedded_json(html_text: str) -> AtlasDocument:
-    match = ATLAS_DATA_RE.search(html_text)
-    if not match:
-        raise AuditError("Missing <script id='atlas-data'> JSON block in generated HTML.")
-    raw_json = match.group(1)
-    if "</script" in raw_json.lower():
-        raise AuditError("Unescaped </script> tag found inside atlas-data JSON block.")
+    matches = list(ATLAS_DATA_RE.finditer(html_text))
+    if len(matches) != 1:
+        raise AuditError(
+            f"Expected exactly 1 <script id='atlas-data'> JSON block, found {len(matches)}."
+        )
+    raw_json = matches[0].group(1)
+    if "<" in raw_json:
+        raise AuditError("Unescaped '<' character found inside atlas-data JSON block.")
     try:
         parsed = json.loads(raw_json)
     except json.JSONDecodeError as exc:
         raise AuditError(f"Invalid atlas-data JSON: {exc}") from exc
-    return AtlasDocument.model_validate(parsed)
+    try:
+        return AtlasDocument.model_validate(parsed)
+    except ValidationError as exc:
+        raise AuditError(f"Invalid AtlasDocument contract in atlas-data: {exc}") from exc
 
 
 def _check_chapters_quality(doc: AtlasDocument) -> None:
@@ -94,8 +135,9 @@ def audit_html(html_text: str) -> AtlasDocument:
         if pattern.search(html_text):
             raise AuditError(f"External dependency forbidden in single-file HTML: {label}")
 
+    text_without_blobs = WEBP_DATA_URI_RE.sub("data:image/webp;base64,BLOB", html_text)
     for pattern, label in LOCAL_PATH_PATTERNS:
-        if pattern.search(html_text):
+        if pattern.search(text_without_blobs):
             raise AuditError(f"Local machine absolute path leak detected: {label}")
 
     logger.info("Audit passed: %d bytes, doc_id=%s", size_bytes, doc.doc_id)

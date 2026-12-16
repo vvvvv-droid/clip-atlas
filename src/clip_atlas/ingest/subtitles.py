@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import logging
 import re
 from dataclasses import dataclass
@@ -14,17 +15,26 @@ from clip_atlas.schema import Cue
 logger = logging.getLogger(__name__)
 
 ASS_TAG_RE = re.compile(r"\{[^}]*\}")
-VTT_TIME_TAG_RE = re.compile(r"<\d{2}:\d{2}:\d{2}\.\d{3}>")
+VTT_TIME_TAG_RE = re.compile(r"<(?:\d{1,3}:)?\d{2}:\d{2}\.\d{3}>")
 VTT_CUE_TAG_RE = re.compile(r"</?c(?:\.[^>]*)?>", re.IGNORECASE)
-SAFE_STYLE_TAG_RE = re.compile(r"</?(?:b|i|u|s|font|ruby|rt|c|v)(?:\s+[^>]*)?>", re.IGNORECASE)
+BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 LATIN_RE = re.compile(r"[A-Za-z]{2,}")
+ROLLING_MAX_GAP_MS = 1500
 SHORT_MERGE_GAP_MS = 250
+SHORT_MERGE_OVERLAP_MS = -100
 SHORT_FRAGMENT_LEN = 12
 BILINGUAL_LINE_COUNT = 2
 MIN_MERGE_CUES = 2
 BILINGUAL_RATIO_THRESHOLD = 0.4
 SENTENCE_ENDINGS = (".", "!", "?", "\u3002", "\uff01", "\uff1f")
+FORMAT_HINTS: dict[str, str] = {
+    ".srt": "srt",
+    ".vtt": "vtt",
+    ".ass": "ass",
+    ".ssa": "ssa",
+}
 
 
 @dataclass
@@ -35,11 +45,15 @@ class _RawEntry:
 
 
 def decode_subtitle_bytes(raw: bytes) -> str:
-    """Detect encoding and decode raw subtitle bytes cleanly."""
+    """Detect encoding (including UTF-8/16/32 BOMs and GBK/Shift-JIS) and decode cleanly."""
     if not raw or not raw.strip():
         raise InputError("Subtitle file is empty.")
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return raw.decode("utf-32")
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw.decode("utf-8-sig")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -51,32 +65,50 @@ def decode_subtitle_bytes(raw: bytes) -> str:
 
 
 def _clean_text_lines(raw_text: str) -> list[str]:
-    normalized = raw_text.replace("\\N", "\n").replace("\\n", "\n").replace("\r\n", "\n")
+    normalized = (
+        BR_TAG_RE.sub("\n", raw_text)
+        .replace("\\N", "\n")
+        .replace("\\n", "\n")
+        .replace("\r\n", "\n")
+    )
     cleaned_lines: list[str] = []
     for line in normalized.split("\n"):
         no_ass = ASS_TAG_RE.sub("", line)
         no_vtt = VTT_TIME_TAG_RE.sub("", no_ass)
-        no_style = SAFE_STYLE_TAG_RE.sub("", no_vtt)
-        compact = " ".join(no_style.split()).strip()
+        no_tags = HTML_TAG_RE.sub("", no_vtt)
+        unescaped = html.unescape(no_tags).replace("\xa0", " ")
+        compact = " ".join(unescaped.split()).strip()
         if compact:
             cleaned_lines.append(compact)
     return cleaned_lines
 
 
+def _rolling_overlap_len(prev_lines: list[str], curr_lines: list[str]) -> int:
+    max_k = min(len(prev_lines), len(curr_lines))
+    for k in range(max_k, 0, -1):
+        if prev_lines[-k:] == curr_lines[:k]:
+            return k
+    return 0
+
+
 def _dedupe_rolling_entries(entries: list[_RawEntry]) -> list[_RawEntry]:
-    """Remove YouTube rolling-caption line overlaps and merge adjacent duplicates."""
+    """Remove adjacent YouTube rolling-caption overlaps without bridging distant repeats."""
     result: list[_RawEntry] = []
-    prev_tail_line = ""
+    prev_raw_lines: list[str] = []
+    prev_end_ms = -1
     for entry in entries:
-        lines = list(entry.lines)
-        if prev_tail_line and lines and lines[0] == prev_tail_line:
-            lines = lines[1:]
+        is_adjacent = prev_end_ms >= 0 and (entry.start_ms - prev_end_ms) <= ROLLING_MAX_GAP_MS
+        if not is_adjacent:
+            prev_raw_lines = []
+        overlap = _rolling_overlap_len(prev_raw_lines, entry.lines)
+        lines = entry.lines[overlap:]
+        prev_raw_lines = entry.lines
+        prev_end_ms = max(prev_end_ms, entry.end_ms) if is_adjacent else entry.end_ms
         if not lines:
-            if result:
+            if result and is_adjacent:
                 result[-1].end_ms = max(result[-1].end_ms, entry.end_ms)
             continue
-        prev_tail_line = entry.lines[-1]
-        if result and result[-1].lines == lines:
+        if result and is_adjacent and result[-1].lines == lines:
             result[-1].end_ms = max(result[-1].end_ms, entry.end_ms)
             continue
         result.append(_RawEntry(start_ms=entry.start_ms, end_ms=entry.end_ms, lines=lines))
@@ -93,29 +125,29 @@ def _is_bilingual_pair(first: str, second: str) -> bool:
     )
 
 
-def _split_lines_to_cue(idx: int, entry: _RawEntry) -> tuple[Cue, bool]:
+def _split_lines_to_cue(idx: int, entry: _RawEntry) -> Cue:
     if len(entry.lines) == BILINGUAL_LINE_COUNT and _is_bilingual_pair(
         entry.lines[0], entry.lines[1]
     ):
-        return (
-            Cue(
-                id=idx,
-                start_ms=entry.start_ms,
-                end_ms=entry.end_ms,
-                text_primary=entry.lines[0],
-                text_secondary=entry.lines[1],
-            ),
-            True,
-        )
-    return (
-        Cue(
+        return Cue(
             id=idx,
             start_ms=entry.start_ms,
             end_ms=entry.end_ms,
-            text_primary=" ".join(entry.lines),
-        ),
-        False,
+            text_primary=entry.lines[0],
+            text_secondary=entry.lines[1],
+        )
+    return Cue(
+        id=idx,
+        start_ms=entry.start_ms,
+        end_ms=entry.end_ms,
+        text_primary=" ".join(entry.lines),
     )
+
+
+def _join_fragments(left: str, right: str) -> str:
+    if left and right and CJK_RE.search(left[-1]) and CJK_RE.search(right[0]):
+        return f"{left}{right}"
+    return f"{left} {right}"
 
 
 def _merge_short_fragments(cues: list[Cue]) -> list[Cue]:
@@ -128,7 +160,7 @@ def _merge_short_fragments(cues: list[Cue]) -> list[Cue]:
         can_merge = (
             prev.text_secondary is None
             and cue.text_secondary is None
-            and 0 <= gap <= SHORT_MERGE_GAP_MS
+            and SHORT_MERGE_OVERLAP_MS <= gap <= SHORT_MERGE_GAP_MS
             and len(prev.text_primary) < SHORT_FRAGMENT_LEN
             and not prev.text_primary.endswith(SENTENCE_ENDINGS)
         )
@@ -137,11 +169,21 @@ def _merge_short_fragments(cues: list[Cue]) -> list[Cue]:
                 id=prev.id,
                 start_ms=prev.start_ms,
                 end_ms=max(prev.end_ms, cue.end_ms),
-                text_primary=f"{prev.text_primary} {cue.text_primary}",
+                text_primary=_join_fragments(prev.text_primary, cue.text_primary),
             )
         else:
             merged.append(cue)
     return [cue.model_copy(update={"id": i}) for i, cue in enumerate(merged)]
+
+
+def _load_pysubs2(precleaned: str, suffix: str) -> pysubs2.SSAFile:
+    try:
+        return pysubs2.SSAFile.from_string(precleaned)
+    except pysubs2.exceptions.FormatAutodetectionError:
+        fmt = FORMAT_HINTS.get(suffix)
+        if fmt is not None:
+            return pysubs2.SSAFile.from_string(precleaned, format_=fmt)
+        raise
 
 
 def parse_subtitle_file(subtitle_path: Path) -> tuple[list[Cue], bool]:
@@ -151,7 +193,7 @@ def parse_subtitle_file(subtitle_path: Path) -> tuple[list[Cue], bool]:
     text = decode_subtitle_bytes(subtitle_path.read_bytes())
     precleaned = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", text))
     try:
-        subs = pysubs2.SSAFile.from_string(precleaned)
+        subs = _load_pysubs2(precleaned, subtitle_path.suffix.lower())
     except Exception as exc:
         raise InputError(f"Failed to parse subtitle '{subtitle_path.name}': {exc}") from exc
 
@@ -170,14 +212,9 @@ def parse_subtitle_file(subtitle_path: Path) -> tuple[list[Cue], bool]:
 
     raw_entries.sort(key=lambda item: (item.start_ms, item.end_ms))
     deduped = _dedupe_rolling_entries(raw_entries)
-    cues: list[Cue] = []
-    bilingual_hits = 0
-    for idx, entry in enumerate(deduped):
-        cue, is_bi = _split_lines_to_cue(idx, entry)
-        if is_bi:
-            bilingual_hits += 1
-        cues.append(cue)
+    cues = [_split_lines_to_cue(idx, entry) for idx, entry in enumerate(deduped)]
     final_cues = _merge_short_fragments(cues)
+    bilingual_hits = sum(1 for c in final_cues if c.text_secondary is not None)
     is_bilingual = bool(final_cues) and (
         bilingual_hits / len(final_cues) >= BILINGUAL_RATIO_THRESHOLD
     )
