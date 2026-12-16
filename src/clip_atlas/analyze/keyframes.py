@@ -1,18 +1,25 @@
 from __future__ import annotations
 
-import base64
 import io
 import logging
 import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import replace
 from pathlib import Path
 
 import imagehash
 from PIL import Image
 
+from clip_atlas.analyze.budget import (
+    MAX_HTML_BYTES_DEFAULT,
+    MAX_KEYFRAMES,
+    RawFrame,
+    allocate_keyframe_budget,
+    compute_dynamic_frame_budget,
+    select_within_cap,
+)
 from clip_atlas.errors import ExternalToolError
 from clip_atlas.schema import Chapter, Keyframe
 
@@ -20,26 +27,12 @@ logger = logging.getLogger(__name__)
 
 FFMPEG_TIMEOUT_SEC = 300
 PHASH_DUPLICATE_DISTANCE = 6
-MAX_KEYFRAMES = 120
-MAX_FRAME_BUDGET_CAP = 1_800_000
-SAFETY_MARGIN_BYTES = 100_000
-MAX_HTML_BYTES_DEFAULT = 2_500_000
-QUALITY_TIERS: tuple[tuple[int, int], ...] = (
-    (480, 62),
-    (480, 48),
-    (360, 42),
-)
-PTS_TIME_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+SHOWINFO_PTS_RE = re.compile(r"\[Parsed_showinfo[^\]]*\][^\n]*?\bpts_time:(-?[0-9]+(?:\.[0-9]+)?)")
+PTS_TIME_RE = re.compile(r"pts_time:(-?[0-9]+(?:\.[0-9]+)?)")
 VERSION_RE = re.compile(r"ffmpeg version\s+n?(\d+)\.(\d+)", re.IGNORECASE)
-
-
-@dataclass(frozen=True)
-class RawFrame:
-    timestamp_ms: int
-    chapter_id: int
-    image_bytes: bytes
-    phash: str
-    score: float = 1.0
+SCENE_VF = "select='gt(scene,0.3)',showinfo,scale='min(480,iw)':-2"
+SINGLE_VF = "scale='min(480,iw)':-2"
+_select_within_cap = select_within_cap
 
 
 def resolve_ffmpeg(ffmpeg_bin: str = "ffmpeg") -> str:
@@ -76,19 +69,6 @@ def detect_ffmpeg_fps_mode(ffmpeg_bin: str = "ffmpeg") -> list[str]:
     return ["-fps_mode", "vfr"]
 
 
-def _encode_webp_data_uri(raw_bytes: bytes, width: int, quality: int) -> str:
-    with Image.open(io.BytesIO(raw_bytes)) as img:
-        rgb = img.convert("RGB")
-        if rgb.width > width:
-            ratio = width / float(rgb.width)
-            new_h = max(1, round(rgb.height * ratio))
-            rgb = rgb.resize((width, new_h), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        rgb.save(buf, format="WEBP", quality=quality, method=4)
-    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-    return f"data:image/webp;base64,{encoded}"
-
-
 def _compute_phash(raw_bytes: bytes) -> str:
     with Image.open(io.BytesIO(raw_bytes)) as img:
         return str(imagehash.phash(img))
@@ -106,23 +86,41 @@ def _dedupe_by_phash(frames: list[RawFrame]) -> list[RawFrame]:
     return kept
 
 
+def _chapter_span_distance(ts_ms: int, ch: Chapter) -> int:
+    if ch.start_ms <= ts_ms <= ch.end_ms:
+        return 0
+    return min(abs(ts_ms - ch.start_ms), abs(ts_ms - ch.end_ms))
+
+
 def _assign_chapter_id(timestamp_ms: int, chapters: list[Chapter]) -> int:
     if not chapters:
         return 0
-    for ch in chapters:
-        if ch.start_ms <= timestamp_ms <= ch.end_ms:
-            return ch.id
-    closest = min(chapters, key=lambda c: abs(c.start_ms - timestamp_ms))
+    last_idx = len(chapters) - 1
+    for idx, ch in enumerate(chapters):
+        if idx == last_idx:
+            if ch.start_ms <= timestamp_ms <= ch.end_ms:
+                return ch.id
+        else:
+            upper = min(ch.end_ms + 1, chapters[idx + 1].start_ms)
+            if ch.start_ms <= timestamp_ms < upper:
+                return ch.id
+    closest = min(chapters, key=lambda c: (_chapter_span_distance(timestamp_ms, c), -c.start_ms))
     return closest.id
 
 
-def _extract_scene_frames(
+def rebind_frame_chapters(frames: list[RawFrame], chapters: list[Chapter]) -> list[RawFrame]:
+    return [replace(f, chapter_id=_assign_chapter_id(f.timestamp_ms, chapters)) for f in frames]
+
+
+def extract_scene_frames(
     media_path: Path,
-    chapters: list[Chapter],
-    ffmpeg_bin: str,
+    chapters: list[Chapter] | None = None,
+    ffmpeg_bin: str = "ffmpeg",
 ) -> list[RawFrame]:
+    """Extract scene-change frames scaled <=480px in single FFmpeg pass."""
     exe = resolve_ffmpeg(ffmpeg_bin)
     fps_args = detect_ffmpeg_fps_mode(exe)
+    active_chapters = chapters or []
     with tempfile.TemporaryDirectory(prefix="clip_atlas_sc_") as tmp:
         out_pattern = str(Path(tmp) / "frame_%04d.png")
         cmd = [
@@ -131,7 +129,7 @@ def _extract_scene_frames(
             "-i",
             str(media_path),
             "-vf",
-            "select='gt(scene,0.3)',showinfo",
+            SCENE_VF,
             *fps_args,
             "-frames:v",
             str(MAX_KEYFRAMES),
@@ -154,7 +152,8 @@ def _extract_scene_frames(
         if proc.returncode != 0:
             raise ExternalToolError(f"ffmpeg failed (exit {proc.returncode}): {proc.stderr[-400:]}")
 
-        timestamps = [round(float(m) * 1000) for m in PTS_TIME_RE.findall(proc.stderr)]
+        raw_matches = SHOWINFO_PTS_RE.findall(proc.stderr) or PTS_TIME_RE.findall(proc.stderr)
+        timestamps = [max(0, round(float(m) * 1000)) for m in raw_matches]
         png_files = sorted(Path(tmp).glob("frame_*.png"))
         frames: list[RawFrame] = []
         for idx, png in enumerate(png_files):
@@ -163,7 +162,7 @@ def _extract_scene_frames(
             frames.append(
                 RawFrame(
                     timestamp_ms=ts_ms,
-                    chapter_id=_assign_chapter_id(ts_ms, chapters),
+                    chapter_id=_assign_chapter_id(ts_ms, active_chapters),
                     image_bytes=raw_bytes,
                     phash=_compute_phash(raw_bytes),
                     score=1.0,
@@ -186,6 +185,8 @@ def _extract_single_frame(media_path: Path, ts_ms: int, ffmpeg_bin: str) -> byte
             f"{sec:.3f}",
             "-i",
             str(media_path),
+            "-vf",
+            SINGLE_VF,
             "-frames:v",
             "1",
             str(out_file),
@@ -223,8 +224,9 @@ def _fallback_uniform_frames(
             ts = min(max(0, duration_ms - 200), i * step)
             target_times.append((ts, 0))
 
+    unique_times = list(dict.fromkeys(target_times))
     frames: list[RawFrame] = []
-    for ts_ms, ch_id in target_times[:MAX_KEYFRAMES]:
+    for ts_ms, ch_id in unique_times[:MAX_KEYFRAMES]:
         raw_bytes = _extract_single_frame(media_path, ts_ms, ffmpeg_bin)
         if raw_bytes:
             frames.append(
@@ -239,61 +241,22 @@ def _fallback_uniform_frames(
     return frames
 
 
-def compute_dynamic_frame_budget(
-    text_overhead_bytes: int,
-    max_total_html_bytes: int = MAX_HTML_BYTES_DEFAULT,
-) -> int:
-    """v3.0 dynamic remaining budget: guarantees HTML never exceeds 2.5 MB."""
-    remaining = max(0, max_total_html_bytes - text_overhead_bytes - SAFETY_MARGIN_BYTES)
-    return min(MAX_FRAME_BUDGET_CAP, remaining)
-
-
-def _select_within_cap(frames: list[RawFrame]) -> list[RawFrame]:
-    if len(frames) <= MAX_KEYFRAMES:
-        return frames
-    first_by_chapter: dict[int, RawFrame] = {}
-    rest: list[RawFrame] = []
-    for frame in frames:
-        if frame.chapter_id not in first_by_chapter:
-            first_by_chapter[frame.chapter_id] = frame
-        else:
-            rest.append(frame)
-    rest.sort(key=lambda f: f.score, reverse=True)
-    budget = max(0, MAX_KEYFRAMES - len(first_by_chapter))
-    selected = [*first_by_chapter.values(), *rest[:budget]]
-    selected.sort(key=lambda f: f.timestamp_ms)
-    return selected
-
-
-def allocate_keyframe_budget(frames: list[RawFrame], budget_bytes: int) -> list[Keyframe]:
-    """Deterministically encode and downshift WebP keyframes to fit budget_bytes."""
-    if not frames or budget_bytes <= 0:
-        return []
-    candidates = _select_within_cap(frames)
-    encoded: list[tuple[RawFrame, str]] = []
-    for width, quality in QUALITY_TIERS:
-        encoded = [(f, _encode_webp_data_uri(f.image_bytes, width, quality)) for f in candidates]
-        total = sum(len(uri.encode("ascii")) for _, uri in encoded)
-        if total <= budget_bytes:
-            break
-
-    # Final deterministic thinning if lowest tier still exceeds tight budget
-    while encoded and sum(len(uri.encode("ascii")) for _, uri in encoded) > budget_bytes:
-        if len(encoded) == 1:
-            encoded = []
-            break
-        encoded = [item for idx, item in enumerate(encoded) if idx % 2 == 0]
-
-    return [
-        Keyframe(
-            id=idx,
-            timestamp_ms=frame.timestamp_ms,
-            chapter_id=frame.chapter_id,
-            webp_base64=uri,
-            phash=frame.phash,
-        )
-        for idx, (frame, uri) in enumerate(encoded)
-    ]
+def finalize_keyframes(
+    scene_frames: list[RawFrame],
+    media_path: Path,
+    chapters: list[Chapter],
+    duration_ms: int,
+    ffmpeg_bin: str = "ffmpeg",
+) -> list[RawFrame]:
+    """Rebind pre-extracted scene frames to chapters, dedupe via pHash, and apply fallback."""
+    bound_scenes = rebind_frame_chapters(scene_frames, chapters)
+    deduped = _dedupe_by_phash(bound_scenes)
+    min_needed = max(1, len(chapters))
+    if len(deduped) < min_needed:
+        fallback = _fallback_uniform_frames(media_path, chapters, duration_ms, ffmpeg_bin)
+        combined = sorted([*deduped, *fallback], key=lambda f: f.timestamp_ms)
+        deduped = _dedupe_by_phash(combined) if len(combined) > min_needed else combined
+    return deduped
 
 
 def extract_keyframes(
@@ -304,11 +267,22 @@ def extract_keyframes(
     ffmpeg_bin: str = "ffmpeg",
 ) -> list[Keyframe]:
     """Extract scene + fallback keyframes, deduplicate via pHash, and fit budget."""
-    scene_frames = _extract_scene_frames(media_path, chapters, ffmpeg_bin)
-    deduped = _dedupe_by_phash(scene_frames)
-    min_needed = max(1, len(chapters))
-    if len(deduped) < min_needed:
-        fallback = _fallback_uniform_frames(media_path, chapters, duration_ms, ffmpeg_bin)
-        combined = sorted([*deduped, *fallback], key=lambda f: f.timestamp_ms)
-        deduped = _dedupe_by_phash(combined) if len(combined) > min_needed else combined
+    if budget_bytes <= 0:
+        return []
+    scene_frames = extract_scene_frames(media_path, chapters, ffmpeg_bin)
+    deduped = finalize_keyframes(scene_frames, media_path, chapters, duration_ms, ffmpeg_bin)
     return allocate_keyframe_budget(deduped, budget_bytes)
+
+
+__all__ = [
+    "MAX_HTML_BYTES_DEFAULT",
+    "MAX_KEYFRAMES",
+    "PTS_TIME_RE",
+    "RawFrame",
+    "allocate_keyframe_budget",
+    "compute_dynamic_frame_budget",
+    "detect_ffmpeg_fps_mode",
+    "extract_keyframes",
+    "extract_scene_frames",
+    "finalize_keyframes",
+]

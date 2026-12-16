@@ -1,20 +1,25 @@
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 
-from clip_atlas.analyze.keyframes import (
+from clip_atlas.analyze.budget import (
     MAX_HTML_BYTES_DEFAULT,
+    RawFrame,
     allocate_keyframe_budget,
     compute_dynamic_frame_budget,
+)
+from clip_atlas.analyze.keyframes import (
     detect_ffmpeg_fps_mode,
     extract_keyframes,
+    extract_scene_frames,
+    finalize_keyframes,
 )
 from clip_atlas.analyze.segmenter import segment_chapters
 from clip_atlas.schema import (
     AtlasDocument,
     Chapter,
+    Cue,
     Keyframe,
     ParsedMedia,
     SourceKind,
@@ -22,7 +27,13 @@ from clip_atlas.schema import (
 )
 
 logger = logging.getLogger(__name__)
-TEMPLATE_OVERHEAD_ESTIMATE = 65_000
+TEMPLATE_OVERHEAD_ESTIMATE = 55_000
+ESCAPED_HTML_CHARS = ("&", "<", ">", "\u2028", "\u2029")
+
+
+def _escaped_json_utf8_len(raw_json: str) -> int:
+    extra_bytes = sum(raw_json.count(ch) * 5 for ch in ESCAPED_HTML_CHARS)
+    return len(raw_json.encode("utf-8")) + extra_bytes
 
 
 def _attach_chapter_keyframes(chapters: list[Chapter], keyframes: list[Keyframe]) -> list[Chapter]:
@@ -35,48 +46,19 @@ def _attach_chapter_keyframes(chapters: list[Chapter], keyframes: list[Keyframe]
     return [ch.model_copy(update={"keyframe_id": first_for_chapter.get(ch.id)}) for ch in chapters]
 
 
-def analyze_media(
+def _build_skeleton_document(
     parsed: ParsedMedia,
-    ffmpeg_bin: str = "ffmpeg",
-    max_html_bytes: int = MAX_HTML_BYTES_DEFAULT,
+    chapters: list[Chapter],
+    updated_cues: list[Cue],
 ) -> AtlasDocument:
-    """Stage 3: segment chapters, extract budgeted keyframes, build AtlasDocument."""
-    chapters, updated_cues = segment_chapters(parsed)
     bundle = parsed.bundle
     media_filename = Path(bundle.media_path).name if bundle.media_path else None
-    cue_json_overhead = len(
-        json.dumps([c.model_dump() for c in updated_cues], ensure_ascii=False).encode("utf-8")
-    )
-    budget_bytes = compute_dynamic_frame_budget(
-        text_overhead_bytes=cue_json_overhead + TEMPLATE_OVERHEAD_ESTIMATE,
-        max_total_html_bytes=max_html_bytes,
-    )
-
-    keyframes: list[Keyframe] = []
-    is_video = bundle.source_kind == SourceKind.LOCAL_VIDEO and bundle.media_path is not None
-    if is_video and bundle.media_path is not None:
-        keyframes = extract_keyframes(
-            media_path=Path(bundle.media_path),
-            chapters=chapters,
-            duration_ms=bundle.duration_ms,
-            budget_bytes=budget_bytes,
-            ffmpeg_bin=ffmpeg_bin,
-        )
-
-    linked_chapters = _attach_chapter_keyframes(chapters, keyframes)
     doc_id = compute_doc_id(
         source_kind=bundle.source_kind,
         duration_ms=bundle.duration_ms,
         fingerprint_hex=bundle.fingerprint.edge_fnv1a_hex,
         source_url=bundle.source_url,
         first_cues=[c.text_primary for c in updated_cues[:3]],
-    )
-    logger.info(
-        "Analyzed doc_id=%s chapters=%d cues=%d keyframes=%d",
-        doc_id,
-        len(linked_chapters),
-        len(updated_cues),
-        len(keyframes),
     )
     return AtlasDocument(
         doc_id=doc_id,
@@ -88,10 +70,53 @@ def analyze_media(
         source_url=bundle.source_url,
         fingerprint=bundle.fingerprint,
         is_bilingual=parsed.is_bilingual,
-        chapters=linked_chapters,
+        chapters=chapters,
         cues=updated_cues,
-        keyframes=keyframes,
+        keyframes=[],
     )
+
+
+def analyze_media(
+    parsed: ParsedMedia,
+    ffmpeg_bin: str = "ffmpeg",
+    max_html_bytes: int = MAX_HTML_BYTES_DEFAULT,
+) -> AtlasDocument:
+    """Stage 3: extract scene cuts once, segment chapters, allocate exact keyframe budget."""
+    bundle = parsed.bundle
+    is_video = bundle.source_kind == SourceKind.LOCAL_VIDEO and bundle.media_path is not None
+    raw_scene_frames: list[RawFrame] = []
+    if is_video and bundle.media_path is not None:
+        raw_scene_frames = extract_scene_frames(Path(bundle.media_path), ffmpeg_bin=ffmpeg_bin)
+
+    scene_ts = [f.timestamp_ms for f in raw_scene_frames]
+    chapters, updated_cues = segment_chapters(parsed, scene_timestamps_ms=scene_ts)
+    skeleton = _build_skeleton_document(parsed, chapters, updated_cues)
+    exact_doc_bytes = _escaped_json_utf8_len(skeleton.model_dump_json())
+    budget_bytes = compute_dynamic_frame_budget(
+        text_overhead_bytes=exact_doc_bytes + TEMPLATE_OVERHEAD_ESTIMATE,
+        max_total_html_bytes=max_html_bytes,
+    )
+
+    keyframes: list[Keyframe] = []
+    if is_video and bundle.media_path is not None and budget_bytes > 0:
+        deduped = finalize_keyframes(
+            raw_scene_frames,
+            Path(bundle.media_path),
+            chapters,
+            bundle.duration_ms,
+            ffmpeg_bin=ffmpeg_bin,
+        )
+        keyframes = allocate_keyframe_budget(deduped, budget_bytes)
+
+    linked_chapters = _attach_chapter_keyframes(chapters, keyframes)
+    logger.info(
+        "Analyzed doc_id=%s chapters=%d cues=%d keyframes=%d",
+        skeleton.doc_id,
+        len(linked_chapters),
+        len(updated_cues),
+        len(keyframes),
+    )
+    return skeleton.model_copy(update={"chapters": linked_chapters, "keyframes": keyframes})
 
 
 __all__ = [
@@ -100,5 +125,7 @@ __all__ = [
     "compute_dynamic_frame_budget",
     "detect_ffmpeg_fps_mode",
     "extract_keyframes",
+    "extract_scene_frames",
+    "finalize_keyframes",
     "segment_chapters",
 ]
