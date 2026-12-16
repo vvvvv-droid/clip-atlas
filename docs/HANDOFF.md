@@ -22,6 +22,8 @@
      - `scripts/guard_checks/`：`--cov-fail-under=100` 硬红线、`nightly/*` 严格黄绿白名单、`--no-renames` 防夹具重命名、`ci-nightly` 强检干净树 + ≥1 commit + ≥2 新增测试 + `branch_cov=100%`、JSON 熔断输出、遵循 `DEV_BRANCH`、`js_lexer` 支持嵌套模板与 `${...}` 内正则字面量、`frontend.py` 封堵 `<SCRIPT>` 大小写与方括号/Reflect XSS、`py_imports`/`py_safety` 封堵模块别名/关键字动态导入/编排层动态导入/`shell=1`/`builtins.Exception`、`check_hermes_vps_boundaries()` 机械锁定 VPS 安全契约。
   5. **全量 Playwright E2E 与对抗回归 (`tests/e2e/test_browser_file_protocol.py`, `tests/unit/test_hardening_v36_hermes.py`)**：
      - 补齐播放联动高亮 + 拖回 0s 清高亮 + 跟随开关 + 快捷键、挂媒体/开剧照墙/注扩展外链后真实下载导出 HTML 并二次 `file://` 无 `localStorage` 打开验证星标持久化与 `audit_html` 通过、元数据未就绪连点防连跳竞态与坏媒体恢复等 5 项 E2E，以及全套 Hermes 对抗负向测试。
+  6. **v3.6.1 夜间睡眠托管生产加固 (`vps/run-nightly.sh`, `vps/register-cron.sh`, `scripts/guard_checks/repo_sync.py`, `tests/unit/test_hardening_v36_hermes.py`)**：
+     - 补齐异常退出必报警（`NOTIFIED` + 尾 15 行日志）、远程 Git/GitHub 硬超时与非交互保护（`timeout -k 15 120`/`60` + `http.lowSpeedLimit=1024` + `BatchMode=yes`）、多窗口槽位 `register-cron.sh`（`clip-atlas-v3-nightly:${SLOT}` + 覆写 `cron-last-${SLOT}.log`）、3-Strike 熔断失败测试自动推送 Escalation Draft PR、Session 1 失败或 0 提交跳过 Session 2 省 GLM Token（`S1_COMMITS`）、晨报附 `Diff Stat` / `Guard Failure` / `Audit Snippet`、一键暂停开关 `PAUSE_NIGHTLY` + 1024MB 磁盘预检 + 14 天旧本地 `nightly/*` 分支清理，并将全部 7 项新防线写入 `HERMES_VPS_CONTRACTS` 与正反单测锁死。
 
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
@@ -29,4 +31,4 @@
 3. 如准备推进 M2（`sources/ytdlp.py` / `sources/rss.py`），由白天 Antigravity 在 `dev` 立项开发，夜间仅做纯离线缺陷排雷与边界回归加固。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=4780650 | code_tree=96644bf039d97c1f | dirty=0 | mode=dev | utc=2026-12-16T12:44:25Z | tests=74 | branch_cov=100% | sig=7c085b60d55765b0
+GUARD_PROOF: sha=a08200a | code_tree=5df5c0c0bf5e885e | dirty=0 | mode=dev | utc=2026-12-16T12:58:05Z | tests=74 | branch_cov=100% | sig=264caee041a81c64
