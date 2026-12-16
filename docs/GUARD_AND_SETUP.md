@@ -35,7 +35,8 @@ Copy-Item scripts\pre-push.sh .git\hooks\pre-push
 # 1. 克隆你的 GitHub 仓库到 VPS，首次运行生成 ~/.clip-atlas-nightly.env
 bash vps/setup-vps.sh
 
-# 2. 编辑 ~/.clip-atlas-nightly.env 填入 REPO_DIR / GH_TOKEN / DEEPSEEK_API_KEY / GLM_API_KEY / 通知配置
+# 2. 编辑 ~/.clip-atlas-nightly.env 填入 REPO_DIR / GH_TOKEN / DEEPSEEK_API_KEY / GLM_API_KEY
+#    （如使用国内智谱 BigModel，设置 GLM_PROVIDER="custom" 与 GLM_BASE_URL="https://open.bigmodel.cn/api/paas/v4"）
 nano ~/.clip-atlas-nightly.env
 
 # 3. 再次执行完成依赖安装与 DeepSeek/GLM 双隔离 Profile 写入

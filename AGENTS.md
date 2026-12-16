@@ -1,4 +1,4 @@
-# AGENTS.md — clip-atlas 双 Agent 昼夜协同宪法（v3.0 零死锁与全AST硬化版）
+# AGENTS.md — clip-atlas 双 Agent 昼夜协同宪法（v3.2 零死锁与全AST防屎山硬化版）
 
 **适用范围**：本文件为 `clip-atlas` 仓库最高工程宪法（【红区】只读文件）。所有本地与远程 AI Coding Agent（白天本地 Antigravity / Neon，夜间 Linux VPS Hermes 调度的 DeepSeek 与 GLM）必须无条件遵守。所有红线均由 `scripts/guard.py` 与 `vps/run-nightly.sh` 双重机械执法，违规即硬拦。
 
@@ -36,7 +36,7 @@
 ### 【红区】夜间绝对禁写；白天修改须在 `docs/HANDOFF.md` 登记 1 句 ADR
 
 - `AGENTS.md`、`pyproject.toml`、`.gitattributes`、`.editorconfig`、`.gitignore`
-- `scripts/guard.py`、`docs/SPEC.md`、`docs/TASKS.md`、`docs/HANDOFF.md`、`docs/GUARD_AND_SETUP.md`
+- `scripts/guard.py`、`scripts/pre-push.sh`、`docs/SPEC.md`、`docs/TASKS.md`、`docs/HANDOFF.md`、`docs/GUARD_AND_SETUP.md`
 - `src/clip_atlas/schema.py`、`src/clip_atlas/errors.py`、`src/clip_atlas/render/templates/style.css`
 - `.github/workflows/**`、`vps/**`、`skills/**`
 - `tests/fixtures/` 中**已存在**的黄金夹具与 Schema 快照（夜间只许新增，禁改禁删）
@@ -56,10 +56,10 @@
 
 ## 3. 代码风格与架构铁律
 
-1. **四层绝对隔离（AST 机械强制，含动态导入）**：`sources/` → `ingest/` → `analyze/` → `render/` 严禁任何静态、相对或动态（`importlib.import_module` / `__import__`）跨层导入；层间通信仅通过 `schema.py`。
-2. **Python 复杂度与静态检查**：普通模块 ≤ 350 行，`cli.py` ≤ 120 行；Ruff `C90 ≤ 10`、`PLR0913 ≤ 5`、`PLR0915 ≤ 50`、`PLR0912 ≤ 12`、`PTH` 禁 `os.path`、`S602` 禁 `shell=True`、`T20` 禁业务层 `print()`；`mypy --strict` + `disallow_any_explicit = true`。
-3. **跨平台与 FFmpeg 9.0+**：UTF-8 + LF；`subprocess.run([...], encoding="utf-8", errors="replace", timeout=...)`；抽帧默认 `-fps_mode vfr`（仅 FFmpeg < 5.1 回退 `-vsync vfr`）；不篡改 `HTTP_PROXY`/`HTTPS_PROXY`。
-4. **前端零 XSS 与 `file://` 韧性**：5 个微模块（`fingerprint` → `search` → `player` → `notes` → `views`）以 `"use strict";` + IIFE 挂载 `window.ClipAtlas`；严禁 `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `createContextualFragment` / `document.write` / `eval` / `new Function` / 字符串 `setTimeout` / `setAttribute("on...")` / `javascript:` URI / `crypto.subtle` / `var` / `==` / `console.log`。
+1. **四层绝对隔离与门面约束（AST 机械强制，含动态导入）**：`sources/` → `ingest/` → `analyze/` → `render/` 严禁任何静态、相对或动态（`importlib.import_module` / `__import__`）跨层或向上导入；`pipeline.py` 与 `cli.py` 仅允许通过各层 `__init__.__all__` 门面导入且禁止函数内懒加载 `import`；层间通信仅通过 `schema.py`。
+2. **Python 复杂度与全仓静态类型**：普通模块 ≤ 350 行，`cli.py` ≤ 120 行，函数 ≤ 60 行（测试文件 ≤ 400 行、测试函数 ≤ 85 行）；Ruff `C90 ≤ 10`、`PLR0913 ≤ 5`、`PLR0915 ≤ 50`、`PLR0912 ≤ 12`、`PTH` 禁 `os.path`、`S602` 禁 `shell=True`、`T20` 禁业务层 `print()`；全仓（`src` + `tests` + `scripts/guard.py`）强制 `mypy --strict` + 零 `Any` + 分支覆盖率 ≥ 93%。
+3. **跨平台、Shell LF 与 FFmpeg 9.0+**：全仓 UTF-8 + LF（`.sh` 严禁 `\r` CRLF 并经 `bash -n` 校验）；所有外部调用必须使用 `subprocess.run([...], encoding="utf-8", errors="replace", timeout=...)`（AST 强检）；抽帧默认 `-fps_mode vfr`（仅 FFmpeg < 5.1 回退 `-vsync vfr`）。
+4. **前端零 XSS、Browser/Node 同构与 `file://` 韧性**：5 个微模块（`fingerprint` → `search` → `player` → `notes` → `views`，各 ≤ 250 行，单函数 ≤ 60 行）以 `"use strict";` + 同构 IIFE（同时兼容 `window.ClipAtlas` 与 `globalThis.ClipAtlas`）导出；严禁 `innerHTML` / `outerHTML` / `srcdoc` / `insertAdjacentHTML` / `createContextualFragment` / `document.write` / `eval` / `Function` / `DOMParser` / 字符串 `setTimeout` / `.on*=` / `setAttribute("on...")` / `javascript:` URI / `crypto.subtle` / `var` / `==` / `console.log`。
 
 ---
 

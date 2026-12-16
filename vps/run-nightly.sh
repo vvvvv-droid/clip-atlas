@@ -99,7 +99,6 @@ REV=2
 while git show-ref --verify --quiet "refs/heads/${BRANCH}" || git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; do
   BRANCH="nightly/${UTC_DAY}-r${REV}"
   REV=$((REV + 1))
-</ul>
 done
 
 git checkout -b "${BRANCH}" "origin/${DEV_BRANCH}"

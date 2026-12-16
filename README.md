@@ -1,4 +1,4 @@
-# clip-atlas — 离线优先音视频“交互目录书”生成引擎 (v3.0)
+# clip-atlas — 离线优先音视频“交互目录书”生成引擎 (v3.2 Hardened)
 
 > 输入本地音视频 + 字幕（或网页视频 / 播客 RSS），输出**零外部依赖、双击即开、毫秒级中英全文检索、点击跳转回看、零 XSS** 的单文件 HTML 交互目录书。
 > 同时内置 **日间 Antigravity (Gemini 4 Neon) × 夜间 VPS Hermes (DeepSeek + GLM)** 昼夜双 Agent 协同与机械防偷懒门禁体系。
@@ -9,9 +9,9 @@
 - **脏字幕强力清洗**：`charset-normalizer` 自动探测 GBK/UTF-8/Shift-JIS，`pysubs2` 剥离 ASS/HTML/`<c>` 词级标签，内置 YouTube VTT 双行滚动字幕去重、时间轴单调归一化与双语上下行拆分。
 - **离线章节与动态体积预算**：L0 容器章节优先 + L1 停顿/场景/TextTiling 纯 Python 切分；FFmpeg 9.0+ 兼容 `-fps_mode vfr` 抽帧 + 静态视频均匀补帧兜底 + pHash 去重 + **动态剩余体积预算分配器**确保单文件 HTML 严格 ≤ 2.5 MB。
 - **零 XSS 与 `file://` 原生韧性**：纯 DOM API（零 `innerHTML`）、JSON 字符转义、BigInt 64-bit FNV-1a 跨语言一致文件指纹、120ms 防抖 CJK Bigram 搜索、`localStorage` 异常安全降级与三态播放支持。
-- **v3.0 机械执法与昼夜接力**：
-  - `scripts/guard.py`：零死锁 `code_tree` 签名凭证 (`--verify-proof`)、全仓 AST 反作弊（覆盖 `src/` + `tests/`）、Diff 断言削弱拦截、JS 安全扫描、前置 3 轮硬熔断（退出码 `5`）；
-  - `vps/run-nightly.sh`：Linux VPS Hermes 物理双会话编排（Session 1 DeepSeek 排雷 TDD 修复 + Session 2 GLM 独立只读审计 + 外层强回滚 + Draft PR + 晨报推送）。
+- **v3.2 机械执法与昼夜接力**：
+  - `scripts/guard.py`：零死锁 `code_tree` 签名凭证 (`--verify-proof` 含实时脏工作区拦截)、全仓 `mypy --strict`（覆盖 `src/` + `tests/` + `guard.py`）、层门面导入与顶层导入 AST 强约束、`subprocess.run` 参数安全强校验、确定性 JS 词法安全扫描 + Browser/Node 同构 IIFE + 60 行函数上限、Shell CRLF/`bash -n` 校验、93% 分支覆盖硬红线与前置 3 轮硬熔断（退出码 `5`）；
+  - `vps/run-nightly.sh`：Linux VPS Hermes 物理双会话编排（Session 1 DeepSeek 排雷 TDD 修复 + Session 2 GLM 全仓零信任只读审计 + `EXIT trap` 强自愈回滚 + Draft PR + 晨报推送，原生兼容 Z.AI 与智谱 BigModel）。
 
 ## 快速开始
 

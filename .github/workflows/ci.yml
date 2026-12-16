@@ -31,7 +31,7 @@ jobs:
           pip install -e ".[web,dev]"
           playwright install chromium --with-deps
 
-      - name: Run mechanical guard (auto-select dev vs ci-nightly)
+      - name: Run mechanical guard (auto-select dev vs ci-nightly + proof verification)
         shell: bash
         run: |
           BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
@@ -39,6 +39,7 @@ jobs:
             echo "[CI] Nightly branch detected (${BRANCH}) -> enforcing full nightly red/yellow/anti-cheat gates"
             python scripts/guard.py --mode ci-nightly --verify-proof docs/NIGHTLY_REPORT.md
           else
-            echo "[CI] Standard branch (${BRANCH}) -> enforcing dev gates"
+            echo "[CI] Standard branch (${BRANCH}) -> enforcing dev gates + HANDOFF proof"
             python scripts/guard.py --mode dev
+            python scripts/guard.py --verify-proof docs/HANDOFF.md
           fi
