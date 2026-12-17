@@ -28,10 +28,10 @@
 
 ---
 
-## 里程碑 M2：网页直出与播客扩展（v0.2）
-- **Task 2.1**：`sources/ytdlp.py`（`timeout=120`、`errors="replace"`、默认零下载 + `--download` 全离线归档，静态 fixture 100% 离线单测）
-- **Task 2.2**：`sources/rss.py`（Podcasting 2.0 Chapters/Transcript，协议白名单 + 10MB 防 OOM 保护）
-- **Task 2.3**：`player.js` 三态智能播放降级（本地媒体 / `http(s)` Embed / `file://` 封面 + `?t=` 外链，消灭破损 `<iframe>`）
+## 里程碑 M2：网页直出与播客扩展（v0.2 — 已完成 ✅）
+- **Task 2.1（✅ 已完成）**：`sources/ytdlp.py`（`timeout=120`、`errors="replace"`、严格 `http(s)` 校验、默认零下载 + 智能人工优先/受控自动字幕回退 + `--download` 全离线归档，静态 fixture 100% 离线单测）
+- **Task 2.2（✅ 已完成）**：`sources/rss.py`（Podcasting 2.0 Chapters/Transcript，协议白名单 + 重定向拦截 + 10MB 防 OOM 保护）
+- **Task 2.3（✅ 已完成）**：`player.js` 三态智能播放降级（本地媒体 / `http(s)` Embed / `file://` 封面 + `?t=` 外链，消灭破损 `<iframe>`） + `docs/DESKTOP_PACKAGING.md` 桌面安装包可行性评估
 
 ## 里程碑 M3：出圈传播与专业剪辑闭环（v0.3）
 - **Task 3.1**：图文杂志视图（Book View：速览 / 精听一键切换）

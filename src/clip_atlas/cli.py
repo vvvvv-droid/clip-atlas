@@ -3,6 +3,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -19,10 +20,7 @@ app = typer.Typer(name="clip-atlas", help="Offline-first interactive video/podca
 
 
 def _find_tool_exe(name: str) -> str | None:
-    exe = shutil.which(name)
-    if exe:
-        return exe
-    return shutil.which(name, path=str(Path(sys.executable).resolve().parent))
+    return shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).resolve().parent))
 
 
 def _probe_tool(name: str, version_flag: str = "--version") -> str:
@@ -45,25 +43,35 @@ def _probe_tool(name: str, version_flag: str = "--version") -> str:
     return first[0].strip() if first else exe
 
 
+def _route_input(target: str, subtitle: list[Path] | None, *, rss: bool) -> BuildOptions:
+    if rss or target.lower().startswith(("http://", "https://")):
+        return BuildOptions(
+            subtitle_paths=subtitle,
+            rss_url=target if rss else None,
+            source_url=None if rss else target,
+        )
+    local = Path(target)
+    if local.suffix.lower() in SUBTITLE_EXTS:
+        return BuildOptions(subtitle_paths=[local, *(subtitle or [])])
+    return BuildOptions(media_path=local, subtitle_paths=subtitle)
+
+
 @app.command()
 def build(
-    input_path: Annotated[Path, typer.Argument(help="Local video/audio or subtitle file")],
+    input_target: Annotated[str, typer.Argument(help="Local media/subtitle path or http(s) URL")],
     subtitle: Annotated[list[Path] | None, typer.Option("-s", "--subtitle")] = None,
     output: Annotated[Path, typer.Option("-o", "--output")] = Path("index.html"),
     work_dir: Annotated[Path | None, typer.Option("--work-dir")] = None,
     title: Annotated[str | None, typer.Option("--title")] = None,
+    *,
+    _rss: Annotated[bool, typer.Option("--rss", help="Treat URL as Podcasting 2.0 RSS")] = False,
+    _download: Annotated[bool, typer.Option("--download", help="Archive web media")] = False,
+    _episode: Annotated[int, typer.Option("--episode", min=0, help="RSS episode index")] = 0,
 ) -> None:
-    """Build an audited single-file interactive HTML book from local media/subtitles."""
-    is_sub = input_path.suffix.lower() in SUBTITLE_EXTS
-    media_path = None if is_sub else input_path
-    sub_paths = [input_path, *(subtitle or [])] if is_sub else subtitle
-    opts = BuildOptions(
-        media_path=media_path,
-        subtitle_paths=sub_paths,
-        output_path=output,
-        work_dir=work_dir,
-        title=title,
-    )
+    """Build an audited single-file interactive HTML book from local media/subtitles or a URL."""
+    base = _route_input(input_target.strip(), subtitle, rss=_rss)
+    opts = replace(base, output_path=output, work_dir=work_dir, title=title)
+    opts = replace(opts, download=_download, episode_index=_episode)
     try:
         doc = run_build_pipeline(opts)
     except ClipAtlasError as exc:
