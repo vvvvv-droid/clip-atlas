@@ -111,6 +111,16 @@ HERMES_VPS_CONTRACTS: tuple[tuple[str, str, str], ...] = (
         "clip-atlas-v3-nightly:${SLOT}",
         "Missing multi-slot cron tag isolation",
     ),
+    (
+        "vps/profile-deepseek-fixer.config.yaml",
+        "_config_version: 12",
+        "DeepSeek profile template must declare _config_version: 12",
+    ),
+    (
+        "vps/profile-glm-auditor.config.yaml",
+        "_config_version: 12",
+        "GLM profile template must declare _config_version: 12",
+    ),
 )
 
 

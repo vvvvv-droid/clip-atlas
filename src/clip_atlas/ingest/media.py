@@ -17,6 +17,8 @@ FFPROBE_TIMEOUT_SEC = 30
 DUAL_TRACK_COUNT = 2
 BILINGUAL_SYNC_TOLERANCE_MS = 600
 MIN_DUAL_SYNC_RATIO = 0.5
+MAX_FPS = 1000.0
+MAX_DURATION_MS = 3_600_000_000  # 1,000 hours upper bound
 
 
 @dataclass(frozen=True)
@@ -36,23 +38,58 @@ def _parse_fps(rate_str: str) -> float | None:
             num, den = float(num_s), float(den_s)
         except ValueError:
             return None
-        is_valid = math.isfinite(num) and math.isfinite(den) and den > 0 and num > 0
-        return round(num / den, 4) if is_valid else None
+        if not (math.isfinite(num) and math.isfinite(den) and den > 0 and num > 0):
+            return None
+        ratio = num / den
+        return round(ratio, 4) if math.isfinite(ratio) and 0 < ratio <= MAX_FPS else None
     try:
         val = float(rate_str)
     except ValueError:
         return None
-    return round(val, 4) if math.isfinite(val) and val > 0 else None
+    return round(val, 4) if math.isfinite(val) and 0 < val <= MAX_FPS else None
 
 
 def _parse_duration_ms(raw_dur: object) -> int:
-    if not isinstance(raw_dur, int | float | str):
+    if isinstance(raw_dur, bool) or not isinstance(raw_dur, int | float | str):
         return 0
     try:
         val = float(raw_dur)
     except ValueError:
         return 0
-    return max(0, round(val * 1000)) if math.isfinite(val) else 0
+    if not math.isfinite(val) or val < 0:
+        return 0
+    scaled = val * 1000
+    if not math.isfinite(scaled) or scaled > MAX_DURATION_MS:
+        return 0
+    return round(scaled)
+
+
+def _parse_chapter_bounds(item: dict[object, object]) -> tuple[int, int] | None:
+    raw_start = item.get("start_time", 0.0)
+    raw_end = item.get("end_time")
+    if isinstance(raw_start, bool) or isinstance(raw_end, bool):
+        return None
+    if not isinstance(raw_start, int | float | str):
+        return None
+    if raw_end is not None and not isinstance(raw_end, int | float | str):
+        return None
+    try:
+        start_s = float(raw_start)
+        end_s = start_s if raw_end is None else float(raw_end)
+    except ValueError:
+        return None
+    start_scaled = start_s * 1000
+    end_scaled = end_s * 1000
+    valid = (
+        math.isfinite(start_scaled)
+        and math.isfinite(end_scaled)
+        and start_scaled <= MAX_DURATION_MS
+        and end_scaled <= MAX_DURATION_MS
+    )
+    if not valid:
+        return None
+    start_ms = max(0, round(start_scaled))
+    return start_ms, max(start_ms, round(end_scaled))
 
 
 def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
@@ -62,15 +99,10 @@ def _extract_chapters(raw_chapters: object) -> list[RawChapter]:
     for idx, item in enumerate(raw_chapters):
         if not isinstance(item, dict):
             continue
-        try:
-            start_s = float(item.get("start_time", 0.0))
-            end_s = float(item.get("end_time", start_s))
-        except (TypeError, ValueError):
+        bounds = _parse_chapter_bounds(item)
+        if bounds is None:
             continue
-        if not (math.isfinite(start_s) and math.isfinite(end_s)):
-            continue
-        start_ms = max(0, round(start_s * 1000))
-        end_ms = max(start_ms, round(end_s * 1000))
+        start_ms, end_ms = bounds
         tags = item.get("tags")
         title = ""
         if isinstance(tags, dict):

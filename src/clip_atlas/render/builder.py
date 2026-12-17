@@ -4,6 +4,7 @@ import functools
 import json
 import logging
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, Template
@@ -25,30 +26,18 @@ ATLAS_NOTES_RE = re.compile(
     r'<script\s+id="atlas-user-notes"\s+type="application/json">(.*?)</script>',
     re.DOTALL,
 )
-SCRIPT_OR_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
 SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
-OPEN_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)\b([^>]*)>", re.IGNORECASE)
-INLINE_EVENT_ATTR_RE = re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
 JSON_SCRIPT_TYPE_RE = re.compile(r"""\btype\s*=\s*["']application/json["']""", re.IGNORECASE)
 MAX_INLINE_JS_SCRIPTS = 5
-HTML_XSS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"<[^>]*\bon[a-z]+\s*=", re.IGNORECASE), "Inline HTML event handler"),
-    (
-        re.compile(
-            r"""\b(?:href|src|action|data)\s*=\s*["']?\s*(?:javascript|vbscript)\s*:""",
-            re.IGNORECASE,
-        ),
-        "Active script URI in HTML attribute",
-    ),
-    (
-        re.compile(
-            r"""\b(?:href|src|action|data)\s*=\s*["']?\s*data\s*:\s*"""
-            r"(?:text/html|text/javascript|application/javascript|image/svg\+xml)",
-            re.IGNORECASE,
-        ),
-        "Active data: URI in HTML attribute",
-    ),
+ACTIVE_URI_ATTRS = frozenset(
+    {"href", "src", "action", "data", "xlink:href", "formaction", "poster"}
 )
+ACTIVE_URI_SCHEME_RE = re.compile(
+    r"^(?:javascript|vbscript):|"
+    r"^data:(?:text/html|text/javascript|application/javascript|image/svg\+xml)",
+    re.IGNORECASE,
+)
+URI_CONTROL_RE = re.compile(r"[\x00-\x20\u00a0]+")
 WEBP_DATA_URI_RE = re.compile(r"data:image/webp;base64,[A-Za-z0-9+/=]+")
 EXTERNAL_REF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -153,10 +142,42 @@ def _check_user_notes_json(html_text: str) -> None:
         raise AuditError("atlas-user-notes payload must be a JSON object.")
 
 
+class _MarkupSafetyParser(HTMLParser):
+    """Validate real HTML tags/attributes while strictly matching script/style stack."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.open_blocks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in {"script", "style"}:
+            self.open_blocks.append(tag)
+        self._validate_attrs(attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"}:
+            if not self.open_blocks or self.open_blocks[-1] != tag:
+                raise AuditError(f"Unmatched closing </{tag}> tag detected.")
+            self.open_blocks.pop()
+
+    def _validate_attrs(self, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if name.startswith("on"):
+                raise AuditError(f"Inline HTML event handler attribute detected: {name}")
+            if name in ACTIVE_URI_ATTRS and value is not None:
+                normalized = URI_CONTROL_RE.sub("", value).lower()
+                if ACTIVE_URI_SCHEME_RE.match(normalized):
+                    raise AuditError(
+                        "Active script/data URI in HTML attribute after entity normalization."
+                    )
+
+
 def _check_markup_xss(html_text: str) -> None:
-    for open_match in OPEN_SCRIPT_STYLE_RE.finditer(html_text):
-        if INLINE_EVENT_ATTR_RE.search(open_match.group(1)):
-            raise AuditError("Unsafe inline event handler on <script>/<style> tag.")
+    parser = _MarkupSafetyParser()
+    parser.feed(html_text)
+    parser.close()
+    if parser.open_blocks:
+        raise AuditError("Unclosed <script>/<style> block detected.")
     js_blocks = 0
     for script_match in SCRIPT_TAG_RE.finditer(html_text):
         attrs, body = script_match.group(1), script_match.group(2)
@@ -165,17 +186,15 @@ def _check_markup_xss(html_text: str) -> None:
         js_blocks += 1
         if js_blocks > MAX_INLINE_JS_SCRIPTS or not body.lstrip().startswith('"use strict";'):
             raise AuditError("Unauthorized or non-strict inline <script> block detected.")
-    markup_only = SCRIPT_OR_STYLE_RE.sub("", html_text)
-    for pattern, label in HTML_XSS_PATTERNS:
-        if pattern.search(markup_only):
-            raise AuditError(f"Unsafe HTML XSS construct detected: {label}")
 
 
 def _check_chapters_quality(doc: AtlasDocument) -> None:
     if not doc.cues:
         return
     named = sum(
-        1 for ch in doc.chapters if ch.title.strip() and not GENERIC_CHAPTER_RE.match(ch.title)
+        1
+        for ch in doc.chapters
+        if (title := ch.title.strip()) and not GENERIC_CHAPTER_RE.match(title)
     )
     if named / len(doc.chapters) < MIN_NAMED_CHAPTER_RATIO:
         raise AuditError(

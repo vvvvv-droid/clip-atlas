@@ -40,7 +40,21 @@
     }
   }
 
-  function readSavedNotes(key, fallbackState) {
+  function computeEmbeddedSig(state) {
+    const list = state && Array.isArray(state.stars) ? state.stars.slice().sort((a, b) => a - b) : [];
+    return list.join(",");
+  }
+
+  function resolveStoredPayload(parsedRaw, fallbackState, currentEmbeddedSig) {
+    const saved = sanitizeNotesPayload(parsedRaw);
+    const savedSig = parsedRaw && typeof parsedRaw.embeddedSig === "string" ? parsedRaw.embeddedSig : null;
+    if (saved.stars.length === 0 && fallbackState.stars.length > 0 && savedSig !== currentEmbeddedSig) {
+      return fallbackState;
+    }
+    return saved;
+  }
+
+  function readSavedNotes(key, fallbackState, currentEmbeddedSig) {
     let rawSaved = null;
     try {
       if (typeof window === "undefined" || !window.localStorage) {
@@ -50,13 +64,11 @@
     } catch (_err) {
       showDegradedBanner();
       const mem = memoryStore.get(key);
-      return mem ? sanitizeNotesPayload(mem) : fallbackState;
+      return mem ? resolveStoredPayload(mem, fallbackState, currentEmbeddedSig) : fallbackState;
     }
     if (!rawSaved) return fallbackState;
     try {
-      const parsed = sanitizeNotesPayload(JSON.parse(rawSaved));
-      if (parsed.stars.length === 0 && fallbackState.stars.length > 0) return fallbackState;
-      return parsed;
+      return resolveStoredPayload(JSON.parse(rawSaved), fallbackState, currentEmbeddedSig);
     } catch (_err) {
       return fallbackState;
     }
@@ -151,7 +163,9 @@
 
   function createNotesStore(docId) {
     const key = "clip_atlas::" + String(docId || "unknown") + "::notes";
-    const state = readSavedNotes(key, readEmbeddedNotes());
+    const embedded = readEmbeddedNotes();
+    const currentEmbeddedSig = computeEmbeddedSig(embedded);
+    const state = readSavedNotes(key, embedded, currentEmbeddedSig);
     const starSet = new Set(state.stars);
 
     function getPayload() {
@@ -159,13 +173,13 @@
     }
 
     function persist() {
-      const payload = getPayload();
-      memoryStore.set(key, payload);
+      const stored = { stars: Array.from(starSet), embeddedSig: currentEmbeddedSig };
+      memoryStore.set(key, stored);
       try {
         if (typeof window === "undefined" || !window.localStorage) {
           throw new Error("localStorage unavailable");
         }
-        window.localStorage.setItem(key, JSON.stringify(payload));
+        window.localStorage.setItem(key, JSON.stringify(stored));
       } catch (_err) {
         showDegradedBanner();
       }

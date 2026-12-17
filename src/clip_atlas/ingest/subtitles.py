@@ -82,7 +82,9 @@ def _clean_text_lines(raw_text: str) -> list[str]:
         BR_TAG_RE.sub("\n", raw_text)
         .replace("\\N", "\n")
         .replace("\\n", "\n")
+        .replace("\\h", " ")
         .replace("\r\n", "\n")
+        .replace("\r", "\n")
     )
     cleaned_lines: list[str] = []
     for line in normalized.split("\n"):
@@ -208,7 +210,8 @@ def parse_subtitle_file(subtitle_path: Path) -> tuple[list[Cue], bool]:
     if not subtitle_path.is_file():
         raise InputError(f"Subtitle file not found: {subtitle_path}")
     text = decode_subtitle_bytes(subtitle_path.read_bytes())
-    precleaned = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", text))
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    precleaned = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", normalized))
     try:
         subs = _load_pysubs2(precleaned, subtitle_path.suffix.lower())
     except Exception as exc:
