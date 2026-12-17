@@ -28,10 +28,13 @@ logger = logging.getLogger(__name__)
 
 FFMPEG_TIMEOUT_SEC = 300
 PHASH_DUPLICATE_DISTANCE = 6
+MIN_SCENE_GAP_MS = 1800
+LONG_CHAPTER_MS = 20_000
+MIDPOINT_CHAPTER_MS = 30_000
 SHOWINFO_PTS_RE = re.compile(r"\[Parsed_showinfo[^\]]*\][^\n]*?\bpts_time:(-?[0-9]+(?:\.[0-9]+)?)")
 PTS_TIME_RE = re.compile(r"pts_time:(-?[0-9]+(?:\.[0-9]+)?)")
 VERSION_RE = re.compile(r"ffmpeg version\s+n?(\d+)\.(\d+)", re.IGNORECASE)
-SCENE_VF = "select='gt(scene,0.3)',showinfo,scale='min(480,iw)':-2"
+SCENE_VF = "select='gt(scene,0.22)',showinfo,scale='min(480,iw)':-2"
 SINGLE_VF = "scale='min(480,iw)':-2"
 _select_within_cap = select_within_cap
 
@@ -214,6 +217,28 @@ def _extract_single_frame(media_path: Path, ts_ms: int, ffmpeg_bin: str) -> byte
         return out_file.read_bytes()
 
 
+def _thin_temporal_bursts(frames: list[RawFrame]) -> list[RawFrame]:
+    kept: list[RawFrame] = []
+    last_by_ch: dict[int, int] = {}
+    for frame in sorted(frames, key=lambda f: f.timestamp_ms):
+        prev_ts = last_by_ch.get(frame.chapter_id)
+        if prev_ts is not None and (frame.timestamp_ms - prev_ts) < MIN_SCENE_GAP_MS:
+            continue
+        kept.append(frame)
+        last_by_ch[frame.chapter_id] = frame.timestamp_ms
+    return kept
+
+
+def _chapter_anchor_timestamps(ch: Chapter) -> list[tuple[int, int]]:
+    span = max(0, ch.end_ms - ch.start_ms)
+    if span < LONG_CHAPTER_MS:
+        return [(ch.start_ms, ch.id)]
+    anchors = [(ch.start_ms + min(4000, span // 4), ch.id)]
+    if span >= MIDPOINT_CHAPTER_MS:
+        anchors.append((ch.start_ms + span // 2, ch.id))
+    return anchors
+
+
 def _fallback_uniform_frames(
     media_path: Path,
     chapters: list[Chapter],
@@ -223,7 +248,7 @@ def _fallback_uniform_frames(
     target_times: list[tuple[int, int]] = []
     if chapters:
         for ch in chapters:
-            target_times.append((ch.start_ms, ch.id))
+            target_times.extend(_chapter_anchor_timestamps(ch))
     else:
         step = max(1000, duration_ms // 4) if duration_ms > 0 else 1000
         for i in range(4):
@@ -258,11 +283,14 @@ def finalize_keyframes(
 ) -> list[RawFrame]:
     """Rebind pre-extracted scene frames to chapters, dedupe via pHash, and apply fallback."""
     bound_scenes = rebind_frame_chapters(scene_frames, chapters)
-    deduped = _dedupe_by_phash(bound_scenes)
-    min_needed = max(1, len(chapters))
-    if len(deduped) < min_needed:
-        fallback = _fallback_uniform_frames(media_path, chapters, duration_ms, ffmpeg_bin)
+    deduped = _thin_temporal_bursts(_dedupe_by_phash(bound_scenes))
+    covered = {frame.chapter_id for frame in deduped}
+    missing = [ch for ch in chapters if ch.id not in covered]
+    if missing or not deduped:
+        targets = missing if chapters else []
+        fallback = _fallback_uniform_frames(media_path, targets, duration_ms, ffmpeg_bin)
         combined = sorted([*deduped, *fallback], key=lambda f: f.timestamp_ms)
+        min_needed = max(1, len(chapters))
         deduped = _dedupe_by_phash(combined) if len(combined) > min_needed else combined
     return sorted(deduped, key=lambda f: f.timestamp_ms)
 

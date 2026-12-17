@@ -234,6 +234,20 @@ def _try_pair_dual_tracks(primary: list[Cue], secondary: list[Cue]) -> list[Cue]
     return [*paired, *leftovers]
 
 
+def _flatten_monolingual_track(cues: list[Cue]) -> list[Cue]:
+    return [
+        cue.model_copy(
+            update={
+                "text_primary": f"{cue.text_primary} {cue.text_secondary}".strip(),
+                "text_secondary": None,
+            }
+        )
+        if cue.text_secondary is not None
+        else cue
+        for cue in cues
+    ]
+
+
 def _is_duplicate_track(primary: list[Cue], secondary: list[Cue]) -> bool:
     if not primary or len(primary) != len(secondary):
         return False
@@ -266,10 +280,12 @@ def ingest_bundle(bundle: MediaBundle, ffprobe_bin: str = "ffprobe") -> ParsedMe
     all_cues: list[Cue] = []
     any_bilingual = any(is_bi for _, is_bi in tracks)
     if len(tracks) == DUAL_TRACK_COUNT and not any_bilingual:
-        if _is_duplicate_track(tracks[0][0], tracks[1][0]):
-            all_cues = list(tracks[0][0])
+        primary_track = _flatten_monolingual_track(tracks[0][0])
+        secondary_track = _flatten_monolingual_track(tracks[1][0])
+        if _is_duplicate_track(primary_track, secondary_track):
+            all_cues = list(primary_track)
         else:
-            paired = _try_pair_dual_tracks(tracks[0][0], tracks[1][0])
+            paired = _try_pair_dual_tracks(primary_track, secondary_track)
             if paired is not None:
                 all_cues = paired
                 any_bilingual = True

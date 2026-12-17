@@ -28,7 +28,7 @@ from clip_atlas.schema import (
 )
 
 logger = logging.getLogger(__name__)
-TEMPLATE_OVERHEAD_ESTIMATE = 65_000
+TEMPLATE_OVERHEAD_ESTIMATE = 75_000
 
 
 def _escaped_json_utf8_len(raw_json: str) -> int:

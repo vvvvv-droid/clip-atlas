@@ -18,8 +18,15 @@ from clip_atlas.schema import SUBTITLE_EXTS as SUBTITLE_EXTS
 app = typer.Typer(name="clip-atlas", help="Offline-first interactive video/podcast index builder.")
 
 
-def _probe_tool(name: str, version_flag: str = "--version") -> str:
+def _find_tool_exe(name: str) -> str | None:
     exe = shutil.which(name)
+    if exe:
+        return exe
+    return shutil.which(name, path=str(Path(sys.executable).resolve().parent))
+
+
+def _probe_tool(name: str, version_flag: str = "--version") -> str:
+    exe = _find_tool_exe(name)
     if not exe:
         return "MISSING"
     try:

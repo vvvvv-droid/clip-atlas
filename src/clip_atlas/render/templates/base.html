@@ -15,14 +15,19 @@
     </div>
     <div class="controls">
       <input id="search-input" type="search" placeholder="搜索字幕（按 / 聚焦，支持中英混合）..." aria-label="Search transcript">
+      <button id="toggle-mode-btn" type="button" class="btn">图文书摘</button>
+      <button id="toggle-lang-btn" type="button" class="btn hidden">双语</button>
       <button id="toggle-follow-btn" type="button" class="btn active">跟随播放</button>
       <button id="toggle-stars-btn" type="button" class="btn">仅看星标</button>
       <button id="toggle-wall-btn" type="button" class="btn">剧照墙</button>
+      <button id="copy-md-btn" type="button" class="btn">复制笔记</button>
       <button id="export-html-btn" type="button" class="btn">导出批注</button>
       <label class="btn file-btn">挂载媒体<input id="file-input" type="file" accept="video/*,audio/*" hidden></label>
       <label class="btn file-btn">匹配文件夹<input id="dir-input" type="file" webkitdirectory hidden></label>
       <button id="fs-picker-btn" type="button" class="btn hidden">目录授权</button>
+      <button id="toggle-theme-btn" type="button" class="btn" aria-label="Toggle theme">纸感</button>
     </div>
+    <div class="progress-track" aria-hidden="true"><div id="reading-progress" class="progress-fill"></div></div>
   </header>
 
   <main class="layout">
@@ -32,24 +37,32 @@
     </aside>
 
     <section class="workspace">
-      <div id="player-stage" class="player-stage">
-        <div id="drop-zone" class="drop-zone"></div>
-        <p id="player-status" class="meta" role="status">拖拽本地音视频文件到此处即可页内精准播放与跳转</p>
-        <div id="player-controls" class="player-controls hidden">
-          <button id="rate-down-btn" type="button" class="btn-sm">-0.25x</button>
-          <span id="rate-display" class="rate-badge">1.00x</span>
-          <button id="rate-up-btn" type="button" class="btn-sm">+0.25x</button>
-          <span class="hint">快捷键: Space/K 播放暂停 · J/L ±5s · [/] 倍速 · / 搜索</span>
+      <div class="media-col">
+        <div id="player-stage" class="player-stage">
+          <div id="drop-zone" class="drop-zone"></div>
+          <p id="player-status" class="meta" role="status">拖拽本地音视频文件到此处即可页内精准播放与跳转</p>
+          <div id="player-controls" class="player-controls hidden">
+            <button id="seek-back-btn" type="button" class="btn-sm">-5s</button>
+            <button id="play-pause-btn" type="button" class="btn-sm">播放</button>
+            <button id="seek-fwd-btn" type="button" class="btn-sm">+5s</button>
+            <button id="rate-down-btn" type="button" class="btn-sm">-0.25x</button>
+            <span id="rate-display" class="rate-badge">1.00x</span>
+            <button id="rate-up-btn" type="button" class="btn-sm">+0.25x</button>
+            <span class="hint">Space/K 播放 · J/L ±5s · [/] 倍速 · / 搜索</span>
+          </div>
         </div>
+        <section id="chapter-preview" class="chapter-preview hidden" aria-label="Chapter slides"></section>
       </div>
 
-      <section id="keyframe-wall" class="keyframe-wall hidden" aria-label="Keyframe gallery"></section>
+      <div class="reading-col">
+        <section id="keyframe-wall" class="keyframe-wall hidden" aria-label="Keyframe gallery"></section>
 
-      <section class="transcript-panel" aria-label="Transcript">
-        <div id="search-stats" class="search-stats"></div>
-        <div id="cue-list" class="cue-list"></div>
-        <button id="load-more-btn" type="button" class="btn load-more hidden">加载更多字幕</button>
-      </section>
+        <section class="transcript-panel" aria-label="Transcript">
+          <div id="search-stats" class="search-stats"></div>
+          <div id="cue-list" class="cue-list"></div>
+          <button id="load-more-btn" type="button" class="btn load-more hidden">加载更多字幕</button>
+        </section>
+      </div>
     </section>
   </main>
 

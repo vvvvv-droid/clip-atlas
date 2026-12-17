@@ -7,11 +7,8 @@
   function formatTimestamp(ms) {
     if (!Number.isFinite(ms) || ms <= 0) return "00:00";
     const totalSec = Math.floor(ms / 1000);
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    const mm = String(mins).padStart(2, "0");
-    const ss = String(secs).padStart(2, "0");
+    const hrs = Math.floor(totalSec / 3600), mins = Math.floor((totalSec % 3600) / 60), secs = totalSec % 60;
+    const mm = String(mins).padStart(2, "0"), ss = String(secs).padStart(2, "0");
     return hrs > 0 ? String(hrs) + ":" + mm + ":" + ss : mm + ":" + ss;
   }
 
@@ -34,6 +31,11 @@
   function updateStatus(text) {
     const el = document.getElementById("player-status");
     if (el) el.textContent = text;
+  }
+
+  function syncPlayLabel() {
+    const btn = document.getElementById("play-pause-btn");
+    if (btn && mediaEl) btn.textContent = mediaEl.paused ? "播放" : "暂停";
   }
 
   function notifyTime(ms) {
@@ -59,6 +61,8 @@
       mediaEl = null;
       prevEl.removeEventListener("timeupdate", handleMediaTimeUpdate);
       prevEl.removeEventListener("seeked", handleMediaTimeUpdate);
+      prevEl.removeEventListener("play", syncPlayLabel);
+      prevEl.removeEventListener("pause", syncPlayLabel);
       if (typeof prevEl.pause === "function") prevEl.pause();
       if (typeof prevEl.removeAttribute === "function") prevEl.removeAttribute("src");
       if (typeof prevEl.load === "function") prevEl.load();
@@ -73,12 +77,15 @@
     rafScheduled = false; pendingSeekSec = null; seekListenerBound = false;
     el.addEventListener("timeupdate", handleMediaTimeUpdate);
     el.addEventListener("seeked", handleMediaTimeUpdate);
+    el.addEventListener("play", syncPlayLabel);
+    el.addEventListener("pause", syncPlayLabel);
     el.addEventListener("error", () => { if (mediaEl === el) updateStatus("无法解码该媒体文件，请确认浏览器支持该格式。"); });
     while (stage.firstChild) stage.removeChild(stage.firstChild);
     stage.appendChild(el);
     if (controls) controls.classList.remove("hidden");
     const badge = document.getElementById("rate-display");
     if (badge) badge.textContent = currentRate.toFixed(2) + "x";
+    syncPlayLabel();
     updateStatus("已挂载本地媒体: " + (file.name || "media"));
   }
 
@@ -129,6 +136,17 @@
     updateStatus("已定位到 " + formatTimestamp(safeMs) + "（拖入本地媒体文件即可页内直接播放）。");
   }
 
+  function jumpBy(deltaSec) {
+    if (!mediaEl) return;
+    const next = Math.max(0, mediaEl.currentTime + deltaSec);
+    mediaEl.currentTime = Number.isFinite(mediaEl.duration) ? Math.min(mediaEl.duration, next) : next;
+  }
+
+  function togglePlay() {
+    if (!mediaEl) return;
+    if (mediaEl.paused) safePlay(mediaEl); else mediaEl.pause();
+  }
+
   function changeRate(delta) {
     if (!mediaEl) return;
     currentRate = Math.min(2.5, Math.max(0.75, Math.round((currentRate + delta) * 100) / 100));
@@ -149,10 +167,11 @@
     if (docRef.source_url && isFileProto) updateStatus("当前处于 file:// 模式：点击任意句子可跳转原网页时间戳，或拖入本地视频升级为页内播放。");
     else if (docRef.media_filename) updateStatus("拖入本地媒体文件 (" + docRef.media_filename + ") 到此处即可精准秒跳播放。");
   }
+
   function handleKeydown(ev) {
     const tgt = ev.target;
     const isEditing = tgt && (/INPUT|TEXTAREA|SELECT/.test(tgt.tagName || "") || tgt.isContentEditable);
-    if (ev.key === "Escape" && tgt && tgt.id === "search-input") { tgt.blur(); return; }
+    if (ev.key === "Escape" && tgt && (tgt.id === "search-input" || tgt.classList.contains("cue-note-input"))) { tgt.blur(); return; }
     if (isEditing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (ev.key === "/") {
       const searchEl = document.getElementById("search-input");
@@ -160,14 +179,10 @@
       return;
     }
     if (!mediaEl) return;
-    if (ev.code === "Space" || ev.key === "k" || ev.key === "K") {
-      ev.preventDefault();
-      if (mediaEl.paused) safePlay(mediaEl); else mediaEl.pause();
-    } else if (ev.key === "j" || ev.key === "J") mediaEl.currentTime = Math.max(0, mediaEl.currentTime - 5);
-    else if (ev.key === "l" || ev.key === "L") {
-      const nextTime = mediaEl.currentTime + 5;
-      mediaEl.currentTime = Number.isFinite(mediaEl.duration) ? Math.min(mediaEl.duration, nextTime) : nextTime;
-    } else if (ev.key === "[") changeRate(-0.25);
+    if (ev.code === "Space" || ev.key === "k" || ev.key === "K") { ev.preventDefault(); togglePlay(); }
+    else if (ev.key === "j" || ev.key === "J") jumpBy(-5);
+    else if (ev.key === "l" || ev.key === "L") jumpBy(5);
+    else if (ev.key === "[") changeRate(-0.25);
     else if (ev.key === "]") changeRate(0.25);
   }
 
@@ -199,17 +214,16 @@
         try {
           const handle = await window.showDirectoryPicker();
           const collected = [];
-          for await (const entry of handle.values()) {
-            if (entry.kind === "file") collected.push(await entry.getFile());
-          }
+          for await (const entry of handle.values()) { if (entry.kind === "file") collected.push(await entry.getFile()); }
           await matchFileList(collected);
-        } catch (_err) {
-          updateStatus("已取消目录选择或浏览器拒绝权限。");
-        }
+        } catch (_err) { updateStatus("已取消目录选择或浏览器拒绝权限。"); }
       });
     }
-    const downBtn = document.getElementById("rate-down-btn");
-    const upBtn = document.getElementById("rate-up-btn");
+    const backBtn = document.getElementById("seek-back-btn"), playBtn = document.getElementById("play-pause-btn"), fwdBtn = document.getElementById("seek-fwd-btn");
+    const downBtn = document.getElementById("rate-down-btn"), upBtn = document.getElementById("rate-up-btn");
+    if (backBtn) backBtn.addEventListener("click", () => jumpBy(-5));
+    if (playBtn) playBtn.addEventListener("click", togglePlay);
+    if (fwdBtn) fwdBtn.addEventListener("click", () => jumpBy(5));
     if (downBtn) downBtn.addEventListener("click", () => changeRate(-0.25));
     if (upBtn) upBtn.addEventListener("click", () => changeRate(0.25));
   }
@@ -217,9 +231,7 @@
   function initPlayer(doc, onTimeUpdate) {
     docRef = doc;
     onTimeUpdateCb = typeof onTimeUpdate === "function" ? onTimeUpdate : null;
-    renderUnmountedCover();
-    bindFilePickers();
-    bindDirectoryAndRateControls();
+    renderUnmountedCover(); bindFilePickers(); bindDirectoryAndRateControls();
     if (!globalsBound) {
       globalsBound = true;
       document.addEventListener("keydown", handleKeydown);
@@ -229,7 +241,7 @@
     }
   }
 
-  CA.player = { formatTimestamp, buildExternalJumpUrl, initPlayer, seekTo };
+  CA.player = { formatTimestamp, buildExternalJumpUrl, initPlayer, seekTo, updateStatus };
 })(
   typeof window !== "undefined"
     ? (window.ClipAtlas = window.ClipAtlas || {})
