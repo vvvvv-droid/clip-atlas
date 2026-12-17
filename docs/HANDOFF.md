@@ -1,9 +1,9 @@
 # HANDOFF.md — clip-atlas v3.6 零漏洞硬化与零信任 Hermes 夜间边界交接
 
 ## 当前状态
-- **阶段**: v3.5 基线镜像合入 + v3.6 全链路排雷、Playwright 真实浏览器 E2E 闭环与零信任 Hermes VPS 边界硬化完成
+- **阶段**: v3.7 实测 4 项真实缺陷修复与交互目录书 100x 体验升级（Studio 三栏分屏 + 图文书摘 + 逐句文本批注 + 暗夜/纸感双主题 + 均衡章节抽帧）
 - **分支**: `dev`
-- **验收基线**: `79 passed`（74 单元测试 + 5 Playwright 真实浏览器 E2E）｜**100.00% 语句覆盖率（1369/1369）与 100.00% 分支覆盖率（450/450）**（零 `# pragma: no cover`，双极端 PATH 环境 100% 环境无关）｜`ruff` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜全 4 份 `.sh` 零 CRLF 且 `bash -n` 通过｜`scripts/**/*.py` 全部 ≤ 226L｜`js/*.js` 全部 ≤ 232L。
+- **验收基线**: `84 passed`（78 单元测试 + 6 Playwright 真实浏览器 E2E）｜**100.00% 语句覆盖率（1402/1402）与 100.00% 分支覆盖率（460/460）**（零 `# pragma: no cover`）｜`ruff` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 249L。
 - **关键变更 (ADR)**:
   1. **合入 v3.5 性能硬化与模块化拆分**：完整镜像合入 `clip-atlas-v3.5-final-bugfixed-100cov-v2.zip`（含 `scripts/guard_checks/` 8 模块拆分、硬红线 `MAX_GUARD_MODULE_LINES = 260`、跨文档同步与前端契约门禁、18.1x pHash 去重与 2x 检索建索引提速、4 个运行时交互 Bug 修复）。
   2. **后端与审计零漏洞硬化 (`sources/local.py`, `ingest/media.py`, `ingest/subtitles.py`, `analyze/__init__.py`, `analyze/keyframes.py`, `analyze/segmenter.py`, `render/builder.py`, `cli.py`)**：
@@ -29,6 +29,9 @@
      - `notes.js` 引入 `embeddedSig` 签名（仅存于 `localStorage`/`memoryStore`，不污染导出 `#atlas-user-notes`），同时兼容“旧空缓存/不同导入文档吸收内嵌星标”与“用户在当前文档主动清空全部星标刷新不复活”双场景；
      - `ingest/media.py` 补齐 `MAX_FPS = 1000.0` / `MAX_DURATION_MS = 3_600_000_000` 上限、拒绝 `bool` 数值注入、安全保留显式 `"end_time": null` 章节；`ingest/subtitles.py` 统一吸收 ASS `\h` 硬空格与旧版 Mac `\r` 换行清洗；
      - 红区受控更新：两份 `vps/profile-*.config.yaml` 顶部补齐 `_config_version: 12`（零改动占位符，保留 `vps/setup-vps.sh` 对 `.env` 中 `deepseek-flash` / `glm-5.3-flash` 的覆盖并用真实脚本单测锁死），`skills/clip-atlas-nightly-fixer/SKILL.md` 固化 3 条反回退/预格式化/禁手抄凭证铁律，`scripts/guard_checks/repo_sync.py` 机械锁死 `_config_version: 12` 契约，所有回归与正反门禁单测落位独立文件 `tests/unit/test_hardening_v362.py`。
+  8. **v3.7 实测 4 项缺陷修复与交互目录书体验大升级 (`ingest/media.py`, `analyze/keyframes.py`, `analyze/__init__.py`, `cli.py`, `render/templates/{base.html,style.css,js/notes.js,js/player.js,js/views.js}`, `tests/unit/test_hardening_v37_upgrade.py`)**：
+     - 修复双轨中英字幕配对时单轨偶发中英混排导致正文被覆盖丢弃（`_flatten_monolingual_track`）；修复 `cli._probe_tool` 未激活 `.venv` 时误报 `yt-dlp: MISSING`（回退探测 `sys.executable` 同目录）；优化抽帧阈值 (`0.22`)、同章 1.8s 频闪防抖与逐章缺帧内点/中点补帧，确保长视频各章关键帧分布均衡；同步上调 `TEMPLATE_OVERHEAD_ESTIMATE = 75_000`。
+     - 红区受控更新 (`render/templates/style.css`)：升级桌面 `>= 1120px` Studio 三栏分屏（左侧章节目录 + 中栏吸顶媒体剧场与本章关键帧预览条 + 右栏满高双语阅读区）、暗夜影院/纸感阅读双主题（含 `color-scheme`）、图文书摘模式（章节封面图 + 卡片排版）、逐句文本批注与 Markdown 一键复制；修复 `views.js` 跨章节字幕边界导致高亮弹回上一章及剧照墙在视口外展开问题，所有回归与 E2E 落位 `tests/unit/test_hardening_v37_upgrade.py`。
 
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
@@ -36,4 +39,4 @@
 3. 如准备推进 M2（`sources/ytdlp.py` / `sources/rss.py`），由白天 Antigravity 在 `dev` 立项开发，夜间仅做纯离线缺陷排雷与边界回归加固。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=d595ec7 | code_tree=84f63a9295a7e42d | dirty=0 | mode=dev | utc=2026-12-17T05:55:52Z | tests=79 | branch_cov=100% | sig=6e68aec076a4350e
+GUARD_PROOF: sha=9d81a6d | code_tree=6f40c0b5bb52c284 | dirty=0 | mode=dev | utc=2026-12-17T06:39:19Z | tests=84 | branch_cov=100% | sig=17c74d1376d8e4a0
