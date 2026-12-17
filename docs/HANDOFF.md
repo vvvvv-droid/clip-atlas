@@ -3,7 +3,7 @@
 ## 当前状态
 - **阶段**: v3.5 基线镜像合入 + v3.6 全链路排雷、Playwright 真实浏览器 E2E 闭环与零信任 Hermes VPS 边界硬化完成
 - **分支**: `dev`
-- **验收基线**: `74 passed`（69 单元测试 + 5 Playwright 真实浏览器 E2E）｜**100.00% 语句覆盖率（1324/1324）与 100.00% 分支覆盖率（428/428）**（零 `# pragma: no cover`，双极端 PATH 环境 100% 环境无关）｜`ruff` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜全 4 份 `.sh` 零 CRLF 且 `bash -n` 通过｜`scripts/**/*.py` 全部 ≤ 226L｜`js/*.js` 全部 ≤ 232L。
+- **验收基线**: `79 passed`（74 单元测试 + 5 Playwright 真实浏览器 E2E）｜**100.00% 语句覆盖率（1369/1369）与 100.00% 分支覆盖率（450/450）**（零 `# pragma: no cover`，双极端 PATH 环境 100% 环境无关）｜`ruff` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜全 4 份 `.sh` 零 CRLF 且 `bash -n` 通过｜`scripts/**/*.py` 全部 ≤ 226L｜`js/*.js` 全部 ≤ 232L。
 - **关键变更 (ADR)**:
   1. **合入 v3.5 性能硬化与模块化拆分**：完整镜像合入 `clip-atlas-v3.5-final-bugfixed-100cov-v2.zip`（含 `scripts/guard_checks/` 8 模块拆分、硬红线 `MAX_GUARD_MODULE_LINES = 260`、跨文档同步与前端契约门禁、18.1x pHash 去重与 2x 检索建索引提速、4 个运行时交互 Bug 修复）。
   2. **后端与审计零漏洞硬化 (`sources/local.py`, `ingest/media.py`, `ingest/subtitles.py`, `analyze/__init__.py`, `analyze/keyframes.py`, `analyze/segmenter.py`, `render/builder.py`, `cli.py`)**：
@@ -24,6 +24,11 @@
      - 补齐播放联动高亮 + 拖回 0s 清高亮 + 跟随开关 + 快捷键、挂媒体/开剧照墙/注扩展外链后真实下载导出 HTML 并二次 `file://` 无 `localStorage` 打开验证星标持久化与 `audit_html` 通过、元数据未就绪连点防连跳竞态与坏媒体恢复等 5 项 E2E，以及全套 Hermes 对抗负向测试。
   6. **v3.6.1 夜间睡眠托管生产加固 (`vps/run-nightly.sh`, `vps/register-cron.sh`, `scripts/guard_checks/repo_sync.py`, `tests/unit/test_hardening_v36_hermes.py`)**：
      - 补齐异常退出必报警（`NOTIFIED` + 尾 15 行日志）、远程 Git/GitHub 硬超时与非交互保护（`timeout -k 15 120`/`60` + `http.lowSpeedLimit=1024` + `BatchMode=yes`）、多窗口槽位 `register-cron.sh`（`clip-atlas-v3-nightly:${SLOT}` + 覆写 `cron-last-${SLOT}.log`）、3-Strike 熔断失败测试自动推送 Escalation Draft PR、Session 1 失败或 0 提交跳过 Session 2 省 GLM Token（`S1_COMMITS`）、晨报附 `Diff Stat` / `Guard Failure` / `Audit Snippet`、一键暂停开关 `PAUSE_NIGHTLY` + 1024MB 磁盘预检 + 14 天旧本地 `nightly/*` 分支清理，并将全部 7 项新防线写入 `HERMES_VPS_CONTRACTS` 与正反单测锁死。
+  7. **v3.6.2 整合 PR #4/#5 与 4 项安全/回归整改 + Hermes 模板 v12 加固 (`render/builder.py`, `render/templates/js/notes.js`, `ingest/media.py`, `ingest/subtitles.py`, `vps/profile-*.config.yaml`, `skills/clip-atlas-nightly-fixer/SKILL.md`, `scripts/guard_checks/repo_sync.py`, `tests/unit/test_hardening_v362.py`)**：
+     - `_MarkupSafetyParser` 用严格标签栈 `open_blocks: list[str]` 替代整型计数，封堵 `</script><script>` 与 `<script></style>` 绕过，保留 HTML 实体解码后 `ACTIVE_URI_ATTRS` / `on*` 拦截，并吸收空白包裹通用章节名拦截；
+     - `notes.js` 引入 `embeddedSig` 签名（仅存于 `localStorage`/`memoryStore`，不污染导出 `#atlas-user-notes`），同时兼容“旧空缓存/不同导入文档吸收内嵌星标”与“用户在当前文档主动清空全部星标刷新不复活”双场景；
+     - `ingest/media.py` 补齐 `MAX_FPS = 1000.0` / `MAX_DURATION_MS = 3_600_000_000` 上限、拒绝 `bool` 数值注入、安全保留显式 `"end_time": null` 章节；`ingest/subtitles.py` 统一吸收 ASS `\h` 硬空格与旧版 Mac `\r` 换行清洗；
+     - 红区受控更新：两份 `vps/profile-*.config.yaml` 顶部补齐 `_config_version: 12`（零改动占位符，保留 `vps/setup-vps.sh` 对 `.env` 中 `deepseek-flash` / `glm-5.3-flash` 的覆盖并用真实脚本单测锁死），`skills/clip-atlas-nightly-fixer/SKILL.md` 固化 3 条反回退/预格式化/禁手抄凭证铁律，`scripts/guard_checks/repo_sync.py` 机械锁死 `_config_version: 12` 契约，所有回归与正反门禁单测落位独立文件 `tests/unit/test_hardening_v362.py`。
 
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
@@ -31,4 +36,4 @@
 3. 如准备推进 M2（`sources/ytdlp.py` / `sources/rss.py`），由白天 Antigravity 在 `dev` 立项开发，夜间仅做纯离线缺陷排雷与边界回归加固。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=a08200a | code_tree=5df5c0c0bf5e885e | dirty=0 | mode=dev | utc=2026-12-16T12:58:05Z | tests=74 | branch_cov=100% | sig=264caee041a81c64
+GUARD_PROOF: sha=d595ec7 | code_tree=84f63a9295a7e42d | dirty=0 | mode=dev | utc=2026-12-17T05:55:52Z | tests=79 | branch_cov=100% | sig=6e68aec076a4350e
