@@ -39,6 +39,8 @@
      - **Task 2.3 (`js/player.js` + `pipeline.py` + `cli.py`)**：导出 `CA.player.buildEmbedUrl`（YouTube `youtube-nocookie.com/embed` + Bilibili `player.bilibili.com/player.html`），实现三态智能播放降级（本地媒体优先 → 仅 `http(s)` 创建安全沙箱 `<iframe>` 且导出自动剥离 → `file://` 或不支持域名零 `<iframe>` 外链跳转）；`pipeline.py` 与 `cli.py`（118L）扩展 URL 自动路由与 `--rss`/`--download`/`--episode`。
      - **桌面化评估与红区 ADR**：新增 `docs/DESKTOP_PACKAGING.md`（基于仓库依赖实测：`imagehash` 牵连 116.05 MB `scipy`/`numpy`/`pywt`，静态 GPL FFmpeg 276.11 MB，提出纯 Pillow 8×8 DCT + LGPL FFmpeg + 外置热更新 `yt-dlp` 路线将 Windows 安装包压至 45–65 MB）；红区受控更新 `docs/TASKS.md` 将 M2 Task 2.1–2.3 勾选为 `✅ 已完成`。
 
+  10. **安全审查 7 条阻断修复（2026-12-19，红区受控更新 `vps/run-nightly.sh`, `scripts/guard_checks/{__init__,git_ops,frontend,js_lexer,py_imports,py_safety}.py`）**：夜间快照哈希 `.venv` 可执行面 + `.nightly_runtime`，S1 篡改即拒跑 guard；`validate_http_url` 增加 DNS 解析校验（非 global 地址 fail-closed）与 yt-dlp `--max-filesize 2G`/字幕 10MB 上限；守卫 diff 全量 `--no-renames --no-ext-diff --no-textconv --text`，任意层级 `.gitattributes`/`.gitignore`/`.gitmodules`/`conftest.py`/`sitecustomize.py`/`usercustomize.py` 列红区；前端守卫补 `innerHTML +=`/转义属性名/fetch 等禁令与 HTML 解析器属性检查，js_lexer 宁少抹不多抹；`subprocess.run` 禁 `**` 展开且 timeout 须正数，`from clip_atlas import <layer>` 纳入分层检查，anti-cheat 补 `pytest.skip()`。
+
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
 2. 优先围绕 M2 新增边界做纯离线对抗压测：URL 混淆/重定向绕过、`yt-dlp` 异常章节与自动字幕 429 降级、畸形 Podcasting 2.0 JSON/RSS、三态播放器状态切换与导出剥离，新增测试写入独立 `tests/unit/test_nightly_YYYYMMDD.py`（严禁触发真实外网请求）。

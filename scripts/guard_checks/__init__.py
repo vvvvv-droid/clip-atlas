@@ -24,6 +24,16 @@ RED_ZONE_FILES = {
     "src/clip_atlas/render/templates/style.css",
 }
 RED_ZONE_PREFIXES = (".github/workflows/", "vps/", "skills/", "scripts/")
+# Dangerous at any depth: subdir .gitattributes/-ignore can suppress diffs or
+# hide files; conftest/sitecustomize execute code at test/interpreter startup.
+RED_ZONE_BASENAMES = {
+    ".gitattributes",
+    ".gitignore",
+    ".gitmodules",
+    "conftest.py",
+    "sitecustomize.py",
+    "usercustomize.py",
+}
 LAYERS = {"sources", "ingest", "analyze", "render"}
 ORCHESTRATORS = {"pipeline", "cli"}
 CORE_ISOLATED_MODULES = {"schema.py", "errors.py"}
@@ -75,4 +85,8 @@ def run(
 
 def is_red_zone(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
-    return norm in RED_ZONE_FILES or norm.startswith(RED_ZONE_PREFIXES)
+    return (
+        norm in RED_ZONE_FILES
+        or norm.startswith(RED_ZONE_PREFIXES)
+        or norm.rsplit("/", 1)[-1] in RED_ZONE_BASENAMES
+    )

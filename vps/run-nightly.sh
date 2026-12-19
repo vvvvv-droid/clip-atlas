@@ -169,9 +169,34 @@ git_meta_snapshot() {
   } | sha256sum | awk '{print $1}'
 }
 
+venv_snapshot() {
+  # Hash everything the orchestrator may execute from the git-ignored .venv:
+  # bin/ entry points (incl. symlink targets), .pth hooks and sitecustomize.
+  # __pycache__/*.pyc excluded: normal interpreter runs may create them.
+  {
+    if [[ -d .venv/bin ]]; then
+      find .venv/bin -maxdepth 1 \( -type f -o -type l \) | sort | while IFS= read -r f; do
+        if [[ -L "${f}" ]]; then echo "link ${f} -> $(readlink "${f}")"; fi
+        sha256sum "${f}" 2>/dev/null || echo "unreadable ${f}"
+      done
+    fi
+    find .venv/lib -maxdepth 4 \( -name '*.pth' -o -name 'sitecustomize.py' -o -name 'usercustomize.py' \) -type f 2>/dev/null | sort | xargs -r sha256sum
+  } | sha256sum | awk '{print $1}'
+}
+
+runtime_snapshot() {
+  # .nightly_runtime is git-ignored; hash it except the live run log (tee).
+  {
+    if [[ -d .nightly_runtime ]]; then
+      find .nightly_runtime -maxdepth 1 -type f ! -name 'run-*.log' | sort | xargs -r sha256sum
+    fi
+  } | sha256sum | awk '{print $1}'
+}
+
 git_remote fetch origin "${DEV_BRANCH}"
 NEED_DEV_RESTORE=1
 PRE_GIT_META="$(git_meta_snapshot)"
+PRE_VENV_SNAPSHOT="$(venv_snapshot)"
 
 BRANCH="nightly/${UTC_DAY}"
 REV=2
@@ -212,10 +237,19 @@ if [[ -n "$(git status --porcelain)" ]]; then
   S1_DIRTY=1
   echo "[nightly] Session 1 left uncommitted changes (dirty working tree) — rejecting S1 output."
 fi
-set +e
-"${PY}" scripts/guard.py --mode nightly --json > .nightly_runtime/s1_guard.json
-GUARD_RC=$?
-set -e
+if [[ "$(venv_snapshot)" != "${PRE_VENV_SNAPSHOT}" ]]; then
+  S1_GIT_TAMPER=1
+  echo "[nightly] SECURITY VIOLATION: Session 1 modified .venv executable surface! Refusing to run guard with repo interpreter."
+fi
+if [[ "${S1_GIT_TAMPER}" -eq 1 ]]; then
+  GUARD_RC=1
+  echo '{"ok":false,"errors":["venv/git tamper detected before guard"]}' > .nightly_runtime/s1_guard.json
+else
+  set +e
+  "${PY}" scripts/guard.py --mode nightly --json > .nightly_runtime/s1_guard.json
+  GUARD_RC=$?
+  set -e
+fi
 if [[ "${S1_GIT_TAMPER}" -eq 1 || ( "${S1_DIRTY}" -eq 1 && "${GUARD_RC}" -eq 0 ) ]]; then
   GUARD_RC=1
 fi
@@ -261,7 +295,8 @@ if [[ "${S1_GIT_TAMPER}" -eq 0 && "${GUARD_RC}" -eq 0 && "${S1_COMMITS}" -ge 1 ]
       git status --porcelain -- . ':!docs/NIGHTLY_REPORT.md'
       git diff HEAD -- . ':!docs/NIGHTLY_REPORT.md'
       git diff --cached -- . ':!docs/NIGHTLY_REPORT.md'
-      sha256sum .nightly_runtime/s1_guard.json .nightly_runtime/session1_proof.txt 2>/dev/null || true
+      venv_snapshot
+      runtime_snapshot
     } | sha256sum | awk '{print $1}'
   }
   S2_PRE_SNAPSHOT="$(repo_non_report_snapshot)"

@@ -23,13 +23,20 @@ NIGHTLY_GREEN_FILES = {
     "docs/DEFECT_LEDGER.md",
 }
 MIN_NIGHTLY_NEW_TESTS = 2
+# --no-renames exposes deleted red-zone paths; --text defeats `-diff` attributes
+# (binary suppression) that --no-ext-diff/--no-textconv alone do not override.
+SAFE_DIFF = ["--no-renames", "--no-ext-diff", "--no-textconv", "--text"]
+GIT_Q = ["git", "-c", "core.quotePath=false"]
 
 DIFF_ANTI_CHEAT: list[tuple[str, str]] = [
     (r"^\+.*#\s*type:\s*ignore\b", "# type: ignore added"),
     (r"^\+.*#\s*(ruff:\s*)?noqa\b", "# noqa added"),
     (r"^\+.*#\s*fmt:\s*off\b", "# fmt: off added"),
     (r"^\+.*#\s*pragma:\s*no\s*cover\b", "# pragma: no cover added"),
-    (r"^\+.*(pytest\.mark\.(skip|skipif|xfail)|@unittest\.skip)", "Skipped/xfail test added"),
+    (
+        r"^\+.*(pytest\.mark\.(skip|skipif|xfail)|pytest\.skip\s*\(|@unittest\.skip)",
+        "Skipped/xfail test added",
+    ),
     (r"^\+\s*assert\s+(True|1)\s*$", "Dummy assert True/1 added"),
     (r"^-\s*(?:async\s+)?def\s+test_", "Existing test function deleted or renamed"),
 ]
@@ -89,12 +96,12 @@ def _check_assert_weakening(test_diff: str) -> list[str]:
 
 def check_anti_cheat(base_ref: str, *, quiet: bool = False) -> list[str]:
     errors: list[str] = []
-    diff_res = run(["git", "diff", base_ref, "--", "src/", "tests/"], quiet=quiet)
+    diff_res = run(["git", "diff", *SAFE_DIFF, base_ref, "--", "src/", "tests/"], quiet=quiet)
     if diff_res.returncode == 0:
         for pattern, msg in DIFF_ANTI_CHEAT:
             if re.search(pattern, diff_res.stdout, re.MULTILINE):
                 errors.append(f"Anti-cheat rule triggered: {msg}")
-    test_diff = run(["git", "diff", base_ref, "--", "tests/"], quiet=quiet)
+    test_diff = run(["git", "diff", *SAFE_DIFF, base_ref, "--", "tests/"], quiet=quiet)
     if test_diff.returncode == 0:
         errors.extend(_check_assert_weakening(test_diff.stdout))
     return errors
@@ -102,7 +109,7 @@ def check_anti_cheat(base_ref: str, *, quiet: bool = False) -> list[str]:
 
 def _count_yellow_zone_lines(*, base_ref: str = "origin/dev", quiet: bool = False) -> int:
     stat_res = run(
-        ["git", "-c", "core.quotePath=false", "diff", "--numstat", base_ref, "--", "src/"],
+        [*GIT_Q, "diff", "--numstat", *SAFE_DIFF, base_ref, "--", "src/"],
         quiet=quiet,
     )
     total = 0
@@ -138,7 +145,7 @@ def _check_ci_nightly_deliverables(
     commits = int(count_res.stdout.strip()) if count_res.stdout.strip().isdigit() else 0
     if commits < 1:
         errs.append(f"Nightly branch has 0 commits ahead of {base_ref} (zero-output audit blocked)")
-    test_diff = run(["git", "diff", base_ref, "--", "tests/"], quiet=quiet).stdout
+    test_diff = run(["git", "diff", *SAFE_DIFF, base_ref, "--", "tests/"], quiet=quiet).stdout
     added_tests = len(re.findall(r"^\+\s*(?:async\s+)?def\s+test_", test_diff, re.MULTILINE))
     if added_tests < MIN_NIGHTLY_NEW_TESTS:
         errs.append(
@@ -160,7 +167,8 @@ def check_nightly_boundaries(
     if ancestor_res.returncode != 0:
         errors.append(f"Branch is not based on latest {base_ref}; run git fetch && recreate branch")
     changed = run(
-        ["git", "-c", "core.quotePath=false", "diff", "--name-only", base_ref], quiet=quiet
+        ["git", "-c", "core.quotePath=false", "diff", *SAFE_DIFF, "--name-only", base_ref],
+        quiet=quiet,
     ).stdout.splitlines()
     untracked = run(
         ["git", "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"],
@@ -175,28 +183,12 @@ def check_nightly_boundaries(
             errors.append(
                 f"Unauthorized zone violation: {rel_path} is outside nightly Yellow/Green allowlist"
             )
-    fixtures_cmd = [
-        "git",
-        "diff",
-        "--no-renames",
-        "--diff-filter=MDT",
-        "--name-only",
-        base_ref,
-        "--",
-        "tests/fixtures/",
-    ]
+    fixtures_cmd = ["git", "diff", *SAFE_DIFF, "--diff-filter=MDT", "--name-only"]
+    fixtures_cmd += [base_ref, "--", "tests/fixtures/"]
     if run(fixtures_cmd, quiet=quiet).stdout.strip():
         errors.append("Golden fixtures violation: modifying/deleting tests/fixtures/* is forbidden")
-    del_cmd = [
-        "git",
-        "diff",
-        "--no-renames",
-        "--diff-filter=D",
-        "--name-only",
-        base_ref,
-        "--",
-        "tests/",
-    ]
+    del_cmd = ["git", "diff", *SAFE_DIFF, "--diff-filter=D", "--name-only"]
+    del_cmd += [base_ref, "--", "tests/"]
     if run(del_cmd, quiet=quiet).stdout.strip():
         errors.append("Test deletion violation: deleting existing files under tests/ is forbidden")
     total_changed = _count_yellow_zone_lines(base_ref=base_ref, quiet=quiet)

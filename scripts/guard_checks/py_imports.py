@@ -93,6 +93,8 @@ def extract_imported_layers(
     if not isinstance(node, ast.ImportFrom):
         return []
     if node.level == 0:
+        if node.module == "clip_atlas":
+            return [a.name for a in node.names if a.name in targets]
         layer = _layer_from_module(node.module or "", targets)
         return [layer] if layer else []
     return _resolve_relative_import(node, current_rel, targets)
@@ -133,7 +135,10 @@ def _check_orchestrator_facade_imports(node: ast.AST, rel_posix: str) -> list[st
             )
             return errs
         if node.module:
-            errs.extend(_check_orchestrator_module_target(node.module, rel_posix, lineno))
+            extra = node.names if node.module == "clip_atlas" else []
+            targets = [node.module, *[f"clip_atlas.{a.name}" for a in extra]]
+            for target in targets:
+                errs.extend(_check_orchestrator_module_target(target, rel_posix, lineno))
             if node.module.split(".")[0] == "clip_atlas":
                 for alias in node.names:
                     is_dunder = alias.name.startswith("__") and alias.name.endswith("__")

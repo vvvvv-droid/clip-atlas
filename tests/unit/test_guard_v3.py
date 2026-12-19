@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC_DIR = ROOT / "src"
@@ -169,3 +171,56 @@ def test_errors_exit_codes_and_guard_self_hygiene() -> None:
     guard_lines = (ROOT / "scripts" / "guard.py").read_text(encoding="utf-8").splitlines()
     too_long = [(idx + 1, len(line)) for idx, line in enumerate(guard_lines) if len(line) > 100]
     assert too_long == []
+
+
+def test_red_zone_basenames_at_any_depth() -> None:
+    for path in (
+        "tests/.gitattributes",
+        "src/clip_atlas/.gitattributes",
+        "src/x/.gitignore",
+        "tests/conftest.py",
+        "tests/unit/conftest.py",
+        "sitecustomize.py",
+        "src/clip_atlas/sitecustomize.py",
+        "tests\\conftest.py",
+    ):
+        assert guard.is_red_zone(path), path
+        assert not guard.is_nightly_allowed(path), path
+    for path in (
+        "tests/unit/test_conftest.py",
+        "src/clip_atlas/myconftest.py",
+        "tests/.gitattributes.bak",
+        "tests/unit/test_guard_v3.py",
+    ):
+        assert not guard.is_red_zone(path), path
+
+
+def test_nightly_rename_of_red_zone_file_blocked_and_diffs_hardened() -> None:
+    # With --no-renames, `git mv .github/workflows/ci.yml tests/ci.yml` lists
+    # both the deleted red-zone path and the new allowed path.
+    seen: list[list[str]] = []
+
+    def fake_run(
+        cmd: list[str], timeout: int = 300, *, quiet: bool = False
+    ) -> subprocess.CompletedProcess[str]:
+        _ = (timeout, quiet)
+        seen.append(cmd)
+        joined = " ".join(cmd)
+        if "rev-parse" in cmd:
+            out = "nightly/rename-attack\n"
+        elif "--name-only" in cmd and "--diff-filter" not in joined:
+            out = ".github/workflows/ci.yml\ntests/ci.yml\n"
+        else:
+            out = ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    with patch("guard_checks.git_ops.run", side_effect=fake_run):
+        branch, errs = guard.check_nightly_boundaries(mode="nightly", quiet=True)
+        guard.check_anti_cheat("origin/dev", quiet=True)
+    assert branch == "nightly/rename-attack"
+    assert any("RED ZONE violation: .github/workflows/ci.yml" in e for e in errs)
+    diff_cmds = [c for c in seen if "diff" in c]
+    assert len(diff_cmds) >= 6
+    for cmd in diff_cmds:
+        for flag in ("--no-renames", "--no-ext-diff", "--no-textconv", "--text"):
+            assert flag in cmd, cmd

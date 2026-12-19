@@ -337,10 +337,13 @@ def test_hermes_vps_allowlist_boundaries_and_external_circuit_breaker(
 def test_ci_nightly_blocks_unauthorized_files_dirty_tree_and_zero_output() -> None:
     exact_map: dict[str, str] = {
         "git rev-parse --abbrev-ref HEAD": "nightly/20261216\n",
-        "git -c core.quotePath=false diff --name-only origin/dev": "README.md\n",
+        "git -c core.quotePath=false diff --no-renames --no-ext-diff --no-textconv"
+        " --text --name-only origin/dev": "README.md\n",
         "git status --porcelain": " M README.md\n",
         "git rev-list --count origin/dev..HEAD": "0\n",
-        "git diff origin/dev -- tests/": "+def test_only_one():\n",
+        "git diff --no-renames --no-ext-diff --no-textconv --text origin/dev -- tests/": (
+            "+def test_only_one():\n"
+        ),
     }
 
     def fake_run(

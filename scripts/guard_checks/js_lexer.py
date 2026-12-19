@@ -1,7 +1,13 @@
 from __future__ import annotations
 
-REGEX_PREV_CHARS = set("=(:,![&|?{};")
-REGEX_PREV_KEYWORDS = {"return", "typeof", "void", "delete", "throw", "case", "in", "of"}
+import re
+
+# Safe side is division (do not strip): "}" may end an object literal being
+# divided (({} / 2, ...)), and "of" is a valid identifier, so neither forces
+# a regex. Reserved keywords below cannot be identifiers, but they can be
+# property names (obj.return / 2), which is also division.
+REGEX_PREV_CHARS = set("=(:,![&|?{;")
+REGEX_PREV_KEYWORDS = {"return", "typeof", "void", "delete", "throw", "case", "in"}
 
 
 def _is_regex_start(text: str, idx: int) -> bool:
@@ -14,7 +20,11 @@ def _is_regex_start(text: str, idx: int) -> bool:
         k = j
         while k >= 0 and (text[k].isalnum() or text[k] in "_$"):
             k -= 1
-        return text[k + 1 : j + 1] in REGEX_PREV_KEYWORDS
+        if text[k + 1 : j + 1] not in REGEX_PREV_KEYWORDS:
+            return False
+        while k >= 0 and text[k] in " \t\r\n":
+            k -= 1
+        return k < 0 or text[k] != "."
     return False
 
 
@@ -157,3 +167,45 @@ def strip_js_comments_and_strings(text: str) -> str:
             out.append(ch)
             i += 1
     return "".join(out)
+
+
+# Identifier/string escapes (inner\u0048TML, "inner\x48TML") must not hide a
+# forbidden name; decode before matching. (?<!\\) keeps "\\u0048" literal text.
+_ESCAPE_RE = re.compile(r"(?<!\\)\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))")
+_MAX_CODEPOINT = 0x10FFFF
+
+
+def _unescape(match: re.Match[str]) -> str:
+    code = int(next(group for group in match.groups() if group is not None), 16)
+    return chr(code) if code <= _MAX_CODEPOINT else match.group(0)
+
+
+def decode_js_escapes(text: str) -> str:
+    return _ESCAPE_RE.sub(_unescape, text)
+
+
+_JS_FUNC_RE = re.compile(r"\b(?:async\s+)?function\s+([A-Za-z0-9_$]+)\s*\([^)]*\)\s*\{")
+_JS_ARROW_FUNC_RE = re.compile(
+    r"\b(?:const|let)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>\s*\{"
+)
+
+
+def js_func_length_errors(name: str, sanitized: str, max_lines: int) -> list[str]:
+    errs: list[str] = []
+    matches = [*_JS_FUNC_RE.finditer(sanitized), *_JS_ARROW_FUNC_RE.finditer(sanitized)]
+    for match in matches:
+        start_idx = match.end() - 1
+        start_line = sanitized.count("\n", 0, match.start()) + 1
+        depth = 0
+        end_idx = start_idx
+        for idx in range(start_idx, len(sanitized)):
+            depth += (sanitized[idx] == "{") - (sanitized[idx] == "}")
+            if depth == 0:
+                end_idx = idx
+                break
+        span = sanitized.count("\n", 0, end_idx) + 1 - start_line + 1
+        if span > max_lines:
+            errs.append(
+                f"JS function '{match.group(1)}' exceeds {max_lines} lines ({span}) in {name}"
+            )
+    return errs

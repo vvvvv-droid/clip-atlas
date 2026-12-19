@@ -140,9 +140,15 @@ def _check_subprocess_call(
     if func.attr != "run":
         return []
     errs: list[str] = []
+    if any(k.arg is None for k in node.keywords):
+        errs.append(f"subprocess.run **kwargs expansion forbidden in {rel_posix}:{lineno}")
     kw = {k.arg: k.value for k in node.keywords if k.arg is not None}
-    if "timeout" not in kw:
-        errs.append(f"subprocess.run missing mandatory timeout= in {rel_posix}:{lineno}")
+    timeout_kw = kw.get("timeout")
+    bad_timeout = timeout_kw is None or isinstance(timeout_kw, ast.UnaryOp)
+    if isinstance(timeout_kw, ast.Constant):
+        bad_timeout = not (isinstance(timeout_kw.value, int | float) and timeout_kw.value > 0)
+    if bad_timeout:
+        errs.append(f"subprocess.run missing mandatory timeout= (positive) in {rel_posix}:{lineno}")
     enc = kw.get("encoding")
     if not (isinstance(enc, ast.Constant) and enc.value == "utf-8"):
         errs.append(f"subprocess.run missing encoding='utf-8' in {rel_posix}:{lineno}")

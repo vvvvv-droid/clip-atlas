@@ -49,17 +49,21 @@ EPISODES = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake hostnames (v.ex, e.example.com, ...) resolve publicly; no real DNS."""
+    public = [(0, 0, 0, "", ("93.184.216.34", 0))]
+    monkeypatch.setattr("clip_atlas.sources.ytdlp.socket.getaddrinfo", lambda *_a, **_k: public)
+
+
 class _RunFn(Protocol):
     def __call__(self, cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]: ...
 
 
 def _fake_ytdlp(payload: object, files: dict[str, bytes], calls: list[list[str]]) -> _RunFn:
     def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        assert (kwargs["timeout"], kwargs["encoding"], kwargs["errors"]) == (
-            120,
-            "utf-8",
-            "replace",
-        )
+        got = (kwargs["timeout"], kwargs["encoding"], kwargs["errors"])
+        assert got == (120, "utf-8", "replace")
         assert "shell" not in kwargs
         calls.append(cmd)
         out_dir = Path(cmd[cmd.index("--paths") + 1])
@@ -260,13 +264,8 @@ def test_duration_and_json_transcript_conversion() -> None:
         "WEBVTT\n\n00:00:01.250 --> 00:00:03.000\nHi -> there\n\n"
         "01:01:40.000 --> 01:01:41.000\nlate\n\n00:00:04.000 --> 00:00:05.000\nopen\n"
     )
-    assert (
-        sources.json_transcript_to_vtt(b"[]"),
-        rss._tag_attr({"t": {"url": 5}}, "t", "url"),
-    ) == (
-        None,
-        "",
-    )
+    pair = (sources.json_transcript_to_vtt(b"[]"), rss._tag_attr({"t": {"url": 5}}, "t", "url"))
+    assert pair == (None, "")
     assert sources.json_transcript_to_vtt(b'{"segments": [{"body": "x"}]}') is None
     with pytest.raises(InputError, match="Invalid transcript JSON"):
         sources.json_transcript_to_vtt(b"{oops")

@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import shutil
+import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -29,6 +30,11 @@ LANG_SEPARATORS = ("-", "_")
 WEB_CHAPTER_KEYS = ("start_time", "end_time")
 MAX_CONTROL_CODEPOINT = 0x20
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
+# yt-dlp aborts downloads over --max-filesize; 2 GiB is far above a typical
+# episode/lecture yet bounds disk fill from a hostile source. Subtitles are
+# not covered by that flag, so they get their own 10 MiB cap (as in rss.py).
+MAX_MEDIA_FILESIZE = "2G"
+MAX_SUBTITLE_BYTES = 10_485_760
 NUMERIC_HOST_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*$")
 
 
@@ -44,6 +50,27 @@ class WebSourceOptions:
     ytdlp_bin: str = "yt-dlp"
 
 
+def _resolves_to_public_addresses(host: str) -> bool:
+    """True only if DNS resolves ``host`` and every address is globally routable.
+
+    Fail-closed: resolution errors, empty answers, and unparseable addresses
+    return False, so a name resolving to loopback, RFC 1918, or link-local
+    (e.g. 169.254.169.254 cloud metadata) is rejected despite looking public.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            return False
+        if not addr.is_global:
+            return False
+    return bool(infos)
+
+
 def _is_private_host(host: str) -> bool:
     lowered = host.lower().rstrip(".")
     if not lowered or lowered == "localhost" or lowered.endswith(".localhost"):
@@ -51,12 +78,22 @@ def _is_private_host(host: str) -> bool:
     try:
         addr = ipaddress.ip_address(lowered)
     except ValueError:
-        return ":" in lowered or "%" in lowered or NUMERIC_HOST_RE.fullmatch(lowered) is not None
+        if ":" in lowered or "%" in lowered or NUMERIC_HOST_RE.fullmatch(lowered) is not None:
+            return True
+        return not _resolves_to_public_addresses(lowered)
     return not addr.is_global
 
 
 def validate_http_url(url: str) -> str:
-    """Return the stripped URL if it is a public http(s) URL, else raise InputError."""
+    """Return the stripped URL if it is a public http(s) URL, else raise InputError.
+
+    Non-IP hostnames are DNS-resolved and rejected unless every address is
+    globally routable. Residual risk (TOCTOU / DNS rebinding): urllib/yt-dlp
+    re-resolve at connect time, so attacker DNS with a tiny TTL could swap in
+    a private address after this check; fully closing that needs connecting
+    to a pinned pre-validated address (Host/SNI preserved), which no caller
+    does today. This stops the straightforward feed/redirect SSRF.
+    """
     candidate = url.strip()
     if any(ord(ch) <= MAX_CONTROL_CODEPOINT for ch in candidate):
         raise InputError(f"URL contains whitespace or control characters: {candidate!r}")
@@ -133,6 +170,8 @@ def _build_command(
         langs,
         "--sub-format",
         "vtt/srt/best",
+        "--max-filesize",
+        MAX_MEDIA_FILESIZE,
         "--paths",
         str(options.work_dir),
         "--output",
@@ -236,6 +275,11 @@ def _select_subtitles(work_dir: Path, video_id: str, langs: tuple[str, ...]) -> 
         pool = [p for p in (exact or prefixed) if p not in selected]
         if pool:
             selected.append(pool[0])
+    for path in selected:
+        if path.stat().st_size > MAX_SUBTITLE_BYTES:
+            raise ExternalToolError(
+                f"Subtitle file exceeds {MAX_SUBTITLE_BYTES} byte cap: {path.name}"
+            )
     return [p.resolve() for p in selected]
 
 
@@ -247,7 +291,12 @@ def _find_media(work_dir: Path, video_id: str) -> Path:
 
 
 def optional_http_url(value: object) -> str | None:
-    """Return a validated public http(s) URL, or None for non-strings / forbidden URLs."""
+    """Return a validated public http(s) URL, or None for non-strings / forbidden URLs.
+
+    Validation resolves DNS for hostnames, so metadata URLs such as thumbnails
+    cost one lookup; that is acceptable here and keeps private targets out of
+    the rendered document.
+    """
     if not isinstance(value, str):
         return None
     try:
