@@ -170,25 +170,31 @@ git_meta_snapshot() {
 }
 
 venv_snapshot() {
-  # Hash everything the orchestrator may execute from the git-ignored .venv:
-  # bin/ entry points (incl. symlink targets), .pth hooks and sitecustomize.
-  # __pycache__/*.pyc excluded: normal interpreter runs may create them.
+  # Hash the whole git-ignored .venv (bin, site-packages code, pyvenv.cfg)
+  # plus .git/info (exclude/attributes can hide untracked files from git).
+  # __pycache__ excluded: normal interpreter runs may create .pyc there.
   {
-    if [[ -d .venv/bin ]]; then
-      find .venv/bin -maxdepth 1 \( -type f -o -type l \) | sort | while IFS= read -r f; do
-        if [[ -L "${f}" ]]; then echo "link ${f} -> $(readlink "${f}")"; fi
-        sha256sum "${f}" 2>/dev/null || echo "unreadable ${f}"
+    if [[ -d .venv ]]; then
+      find .venv -type l -print0 | sort -z | while IFS= read -r -d '' f; do
+        echo "link ${f} -> $(readlink "${f}")"
       done
+      find .venv -type f ! -path '*/__pycache__/*' -print0 | sort -z | xargs -0 -r sha256sum
     fi
-    find .venv/lib -maxdepth 4 \( -name '*.pth' -o -name 'sitecustomize.py' -o -name 'usercustomize.py' \) -type f 2>/dev/null | sort | xargs -r sha256sum
+    if [[ -d .git/info ]]; then
+      find .git/info -type f -print0 | sort -z | xargs -0 -r sha256sum
+    fi
   } | sha256sum | awk '{print $1}'
 }
 
 runtime_snapshot() {
-  # .nightly_runtime is git-ignored; hash it except the live run log (tee).
+  # .nightly_runtime is git-ignored; hash recursively (incl. symlinks)
+  # except the live run log (tee).
   {
     if [[ -d .nightly_runtime ]]; then
-      find .nightly_runtime -maxdepth 1 -type f ! -name 'run-*.log' | sort | xargs -r sha256sum
+      find .nightly_runtime -type l -print0 | sort -z | while IFS= read -r -d '' f; do
+        echo "link ${f} -> $(readlink "${f}")"
+      done
+      find .nightly_runtime -type f ! -name 'run-*.log' -print0 | sort -z | xargs -0 -r sha256sum
     fi
   } | sha256sum | awk '{print $1}'
 }
@@ -239,7 +245,11 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 if [[ "$(venv_snapshot)" != "${PRE_VENV_SNAPSHOT}" ]]; then
   S1_GIT_TAMPER=1
-  echo "[nightly] SECURITY VIOLATION: Session 1 modified .venv executable surface! Refusing to run guard with repo interpreter."
+  echo "[nightly] SECURITY VIOLATION: Session 1 modified .venv/.git/info! Quarantining .venv and refusing guard."
+  if [[ -d .venv ]]; then
+    mv .venv "${HOME}/.clip-atlas-logs/venv-poisoned-${RUN_TS}" || true
+  fi
+  send_notification "[clip-atlas Nightly SECURITY]" "Session 1 modified .venv or .git/info; .venv quarantined to ~/.clip-atlas-logs/venv-poisoned-${RUN_TS}. Rebuild .venv manually before next run."
 fi
 if [[ "${S1_GIT_TAMPER}" -eq 1 ]]; then
   GUARD_RC=1
@@ -322,6 +332,10 @@ if [[ "${S1_GIT_TAMPER}" -eq 0 && "${GUARD_RC}" -eq 0 && "${S1_COMMITS}" -ge 1 ]
     echo "[nightly] ISOLATION VIOLATION: Session 2 (GLM) modified files/refs/hooks outside docs/NIGHTLY_REPORT.md! Reverting."
     git reset --hard "${S2_PRE_HEAD}"
     git clean -fd -e .nightly_runtime -e .venv
+    if [[ "$(venv_snapshot)" != "${PRE_VENV_SNAPSHOT}" && -d .venv ]]; then
+      echo "[nightly] Session 2 also modified .venv/.git/info; quarantining .venv."
+      mv .venv "${HOME}/.clip-atlas-logs/venv-poisoned-${RUN_TS}" || true
+    fi
   fi
   S2_STATUS="rc=${S2_RC}, isolation=$([[ ${S2_VIOLATION} -eq 0 ]] && echo YES || echo VIOLATION)"
 else

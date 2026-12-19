@@ -148,3 +148,25 @@ def test_html_safe_markup_allowed() -> None:
     ]
     for payload in safe:
         assert check_html_content(payload) == [], payload
+
+
+def test_js_alias_and_concat_bypasses_blocked() -> None:
+    attacks = [
+        '"use strict"; el["inner" + "HTML"] = payload;',
+        '"use strict"; const a = Object.assign; a(el, {innerHTML: payload});',
+        '"use strict"; const e = window.eval; e(payload);',
+        '"use strict"; el["insertAdjacentHTML"]("beforeend", payload);',
+        '"use strict"; document["write"](payload);',
+    ]
+    for payload in attacks:
+        assert guard.check_js_content("x.js", payload), payload
+
+
+def test_html_script_tag_variants_blocked() -> None:
+    attacks = [
+        "<script>alert(1)</script >",
+        '<script type="text/javascript" type="application/json">alert(1)</script>',
+        "<style>@import 'https://evil.example/x.css';</style>",
+    ]
+    for payload in attacks:
+        assert check_html_content(payload), payload

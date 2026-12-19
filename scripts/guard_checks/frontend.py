@@ -33,15 +33,21 @@ FORBIDDEN_JS_PATTERNS: list[tuple[str, str]] = [
         r"scroll|wheel|contextmenu|drag\w*|touch\w*)\s*=(?!=)",
         "Direct DOM .on* event property assignment forbidden (use addEventListener)",
     ),
+    (r"=\s*(?:window\s*\.\s*|globalThis\s*\.\s*)?(?:eval|Function)\b(?!\s*\()", "Aliased eval"),
+    (r"=\s*Object\s*\.\s*assign\b(?!\s*\()", "Aliased Object.assign is forbidden"),
     (r"\bvar\s+", "Use const/let instead of var"),
     (r"(?<![=!])==(?!=)|(?<![=!])!=(?!=)", "Use strict === / !== instead of == / !="),
     (r"\bconsole\s*\.\s*(?:log|debug|info|warn)\s*\(", "Remove console debugging statements"),
 ]
-
 FORBIDDEN_RAW_JS_PATTERNS: list[tuple[str, str]] = [
     (r"\.\s*setAttribute\s*\(\s*['\"`](on[a-z]+|srcdoc)['\"`]", "setAttribute on*/srcdoc"),
-    (r"""\[\s*['"`](innerHTML|outerHTML|srcdoc|eval|Function)['"`]\s*\]""", "Bracket XSS"),
+    (
+        r"""\[\s*['"`](?:(?:inner|outer)HTML|srcdoc|eval|Function|insertAdjacentHTML|"""
+        r"""createContextualFragment|write|writeln|DOMParser)['"`]\s*\]""",
+        "Bracket XSS",
+    ),
     (r"""\[\s*['"`](fetch|sendBeacon|XMLHttpRequest|WebSocket)['"`]\s*\]""", "Bracket network"),
+    (r"""\[\s*['"`](?:inner|outer|src|eval|Func|fetch)['"`]\s*\+""", "Concat bracket XSS"),
     (
         r"""(?:Object\s*\.\s*assign|defineProperty|Reflect\s*\.\s*set)\s*\([^;]{0,300}?"""
         r"""['"`](?:innerHTML|outerHTML|srcdoc)['"`]""",
@@ -50,7 +56,6 @@ FORBIDDEN_RAW_JS_PATTERNS: list[tuple[str, str]] = [
     (r"""['"`]\s*(?:javascript|vbscript)\s*:""", "javascript:/vbscript: URI literal is forbidden"),
     (r"""['"`]\s*data\s*:\s*text/html""", "data:text/html URI literal is forbidden (XSS risk)"),
 ]
-
 FORBIDDEN_HTML_PATTERNS: list[tuple[str, str]] = [
     (r"\bon[a-z]+\s*=", "Inline HTML event handler attribute forbidden"),
     (r"""(?:href|src|action|data)\s*=\s*['"]?\s*(?:javascript|vbscript)\s*:""", "JS URI forbidden"),
@@ -58,12 +63,10 @@ FORBIDDEN_HTML_PATTERNS: list[tuple[str, str]] = [
     (r"""<meta[^>]*http-equiv\s*=\s*['"]?refresh""", "meta refresh is forbidden"),
     (r"\bsrcdoc\s*=", "srcdoc attribute is forbidden"),
 ]
-
 FORBIDDEN_CSS_PATTERNS: list[tuple[str, str]] = [
     (r"@import\b", "@import forbidden in offline style.css"),
     (r"url\(\s*['\"]?(?:https?:)?//", "External URL forbidden in offline style.css"),
 ]
-
 GET_BY_ID_RE = re.compile(r"""document\.getElementById\(\s*["']([A-Za-z0-9_-]+)["']\s*\)""")
 HTML_ID_RE = re.compile(r"""\bid\s*=\s*["']([A-Za-z0-9_-]+)["']""")
 CA_EXPORT_RE = re.compile(r"\bCA\.([A-Za-z0-9_$]+)\s*=\s*\{([^}]*)\}", re.DOTALL)
@@ -175,13 +178,18 @@ def check_html_content(html_text: str) -> list[str]:
     parser.feed(html_text)
     parser.close()
     errors.extend(parser.errors)
-    script_re = r"<script(?![^>]*type=[\"']application/json[\"'])[^>]*>(.*?)</script>"
+    script_re = r"<script\b([^>]*)>(.*?)</script\s*>"
     for match in re.finditer(script_re, html_text, re.DOTALL | re.IGNORECASE):
+        types = re.findall(r"type\s*=\s*[\"']([^\"']*)[\"']", match.group(1), re.IGNORECASE)
+        if types == ["application/json"]:
+            continue
         body = re.sub(
-            r"\{%.*?%\}|\{\{\s*[A-Za-z0-9_.\s|]+\}\}", "", match.group(1), flags=re.DOTALL
+            r"\{%.*?%\}|\{\{\s*[A-Za-z0-9_.\s|]+\}\}", "", match.group(2), flags=re.DOTALL
         ).strip()
         if body:
             errors.append("base.html contains inline JS logic; move all logic to js/*.js")
+    if re.search(r"<style\b[^>]*>.*?(?:@import|url\s*\()", html_text, re.DOTALL | re.IGNORECASE):
+        errors.append("HTML security violation in base.html: inline <style> external ref")
     return errors
 
 
