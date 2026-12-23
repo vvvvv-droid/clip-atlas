@@ -3,7 +3,7 @@
 ## 当前状态
 - **阶段**: M2 v0.2 网页直出、Podcasting 2.0 RSS、三态智能播放降级与桌面安装包可行性评估已完工并实测验收
 - **分支**: `dev`
-- **验收基线**: `97 passed`（单元测试 + Playwright 真实浏览器 `file://` & `http://127.0.0.1` E2E）｜**100.00% 语句覆盖率与 100.00% 分支覆盖率**（零 `# pragma: no cover`）｜`ruff check` / `ruff format --check` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 249L、`cli.py` 118L。
+- **验收基线**: `129 passed`（120 单元测试 + 9 Playwright 真实浏览器 `file://` & `http://127.0.0.1` E2E）｜**100.00% 语句覆盖率与 100.00% 分支覆盖率**（零 `# pragma: no cover`）｜`ruff check` / `ruff format --check` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 249L、`cli.py` 118L。
 - **关键变更 (ADR)**:
   1. **合入 v3.5 性能硬化与模块化拆分**：完整镜像合入 `clip-atlas-v3.5-final-bugfixed-100cov-v2.zip`（含 `scripts/guard_checks/` 8 模块拆分、硬红线 `MAX_GUARD_MODULE_LINES = 260`、跨文档同步与前端契约门禁、18.1x pHash 去重与 2x 检索建索引提速、4 个运行时交互 Bug 修复）。
   2. **后端与审计零漏洞硬化 (`sources/local.py`, `ingest/media.py`, `ingest/subtitles.py`, `analyze/__init__.py`, `analyze/keyframes.py`, `analyze/segmenter.py`, `render/builder.py`, `cli.py`)**：
@@ -39,7 +39,7 @@
      - **Task 2.3 (`js/player.js` + `pipeline.py` + `cli.py`)**：导出 `CA.player.buildEmbedUrl`（YouTube `youtube-nocookie.com/embed` + Bilibili `player.bilibili.com/player.html`），实现三态智能播放降级（本地媒体优先 → 仅 `http(s)` 创建安全沙箱 `<iframe>` 且导出自动剥离 → `file://` 或不支持域名零 `<iframe>` 外链跳转）；`pipeline.py` 与 `cli.py`（118L）扩展 URL 自动路由与 `--rss`/`--download`/`--episode`。
      - **桌面化评估与红区 ADR**：新增 `docs/DESKTOP_PACKAGING.md`（基于仓库依赖实测：`imagehash` 牵连 116.05 MB `scipy`/`numpy`/`pywt`，静态 GPL FFmpeg 276.11 MB，提出纯 Pillow 8×8 DCT + LGPL FFmpeg + 外置热更新 `yt-dlp` 路线将 Windows 安装包压至 45–65 MB）；红区受控更新 `docs/TASKS.md` 将 M2 Task 2.1–2.3 勾选为 `✅ 已完成`。
 
-  10. **安全审查 7 条阻断修复（2026-12-19，红区受控更新 `vps/run-nightly.sh`, `scripts/guard_checks/{__init__,git_ops,frontend,js_lexer,py_imports,py_safety}.py`）**：夜间快照哈希 `.venv` 可执行面 + `.nightly_runtime`，S1 篡改即拒跑 guard；`validate_http_url` 增加 DNS 解析校验（非 global 地址 fail-closed）与 yt-dlp `--max-filesize 2G`/字幕 10MB 上限；守卫 diff 全量 `--no-renames --no-ext-diff --no-textconv --text`，任意层级 `.gitattributes`/`.gitignore`/`.gitmodules`/`conftest.py`/`sitecustomize.py`/`usercustomize.py` 列红区；前端守卫补 `innerHTML +=`/转义属性名/fetch 等禁令与 HTML 解析器属性检查，js_lexer 宁少抹不多抹；`subprocess.run` 禁 `**` 展开且 timeout 须正数，`from clip_atlas import <layer>` 纳入分层检查，anti-cheat 补 `pytest.skip()`。
+  10. **安全审查 7 条阻断修复与自审残余加固（2026-12-19/23，红区受控更新 `vps/run-nightly.sh`, `scripts/guard_checks/{__init__,git_ops,frontend,js_lexer,py_imports,py_safety}.py`）**：夜间全量哈希 `.venv` + `.git/info` 及递归 `.nightly_runtime`，S1/S2 篡改即隔离 `.venv` 并拒跑 guard；`validate_http_url` 增加 DNS 解析校验（非 global 地址 fail-closed）与 yt-dlp `--max-filesize 2G`/字幕 10MB 上限；守卫 diff 全量 `--no-renames --no-ext-diff --no-textconv --text`，任意层级 `.gitattributes`/`.gitignore`/`.gitmodules`/`conftest.py`/`sitecustomize.py`/`usercustomize.py` 列红区；前端守卫补 `innerHTML +=`/转义属性名/别名/拼接下标/fetch/`<style>` 外链与 HTML 解析器属性检查，js_lexer 宁少抹不多抹；`subprocess.run` 禁 `**` 展开且 timeout 须正数，`from clip_atlas import <layer>` 纳入分层检查；`DIFF_ANTI_CHEAT` 补 `pytest.skip()` 且忽略引号字面量避免误伤单测样本。
 
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
@@ -47,4 +47,4 @@
 3. 下一阶段 M3（图文杂志视图强化、金句分享图、剪辑 EDL/CSV 与多集合集索引）及桌面安装包 MVP 由白天 Antigravity 在 `dev` 立项推进。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=fa792eb | code_tree=b60a91f296f0f86f | dirty=0 | mode=dev | utc=2026-12-17T07:19:18Z | tests=97 | branch_cov=100% | sig=c890d44026408b19
+GUARD_PROOF: sha=8b6af07 | code_tree=547521a64ca62507 | dirty=0 | mode=dev | utc=2026-12-23T09:43:49Z | tests=129 | branch_cov=100% | sig=d39448a987b09d2d
