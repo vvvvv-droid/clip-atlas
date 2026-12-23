@@ -34,7 +34,8 @@ DIFF_ANTI_CHEAT: list[tuple[str, str]] = [
     (r"^\+.*#\s*fmt:\s*off\b", "# fmt: off added"),
     (r"^\+.*#\s*pragma:\s*no\s*cover\b", "# pragma: no cover added"),
     (
-        r"^\+.*(pytest\.mark\.(skip|skipif|xfail)|pytest\.skip\s*\(|@unittest\.skip)",
+        r"""^\+(?:[^"'#\n]|"[^"\n]*"|'[^'\n]*')*"""
+        r"(pytest\.mark\.(skip|skipif|xfail)|pytest\.skip\s*\(|@unittest\.skip)",
         "Skipped/xfail test added",
     ),
     (r"^\+\s*assert\s+(True|1)\s*$", "Dummy assert True/1 added"),
