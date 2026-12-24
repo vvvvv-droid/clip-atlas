@@ -7,6 +7,7 @@ non-blocking 2-stage ASR -> Translation pipeline, idle auto-unload,
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import math
@@ -58,13 +59,14 @@ logger = logging.getLogger(__name__)
 VALID_THEMES = ("light", "dark")
 VALID_SUBTITLE_MODES = ("steady", "fast")
 VALID_READING_PACES = ("relaxed", "balanced", "brisk")
+SETTINGS_SCHEMA_VERSION = 2
 
 _WORD_NORM_RE = re.compile(r"[^\w']+", re.UNICODE)
 _SENTENCE_END_RE = re.compile(r"[.!?]+[\"'\)\]]*$")
 _CLAUSE_END_RE = re.compile(r"[,;:—\-]+[\"'\)\]]*$")
 _LATIN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _NON_CJK_STRIP_RE = re.compile(r"[\sA-Za-z0-9_]+")
-_FAST_DRAFT_MIN_INTERVAL_S = 1.2
+_FAST_DRAFT_MIN_INTERVAL_S = 0.65
 
 DANGLING_TAIL_WORDS: frozenset[str] = frozenset(
     {
@@ -381,10 +383,13 @@ def dedupe_boundary_overlap(prev_final_en: str, new_en: str, *, max_overlap_word
     return new_en.strip()
 
 
+_ELLIPSIS_END_RE = re.compile(r"(?:\.{2,}|…)+[\"'\)\]]*$")
+
+
 def has_terminal_sentence_punct(text: str) -> bool:
-    """Return True if ``text`` ends with genuine sentence-ending punctuation (not an abbreviation)."""
+    """Return True if ``text`` ends with genuine sentence-ending punctuation (not ellipsis/abbreviation)."""
     cleaned = text.strip()
-    if not cleaned or not _SENTENCE_END_RE.search(cleaned):
+    if not cleaned or _ELLIPSIS_END_RE.search(cleaned) or not _SENTENCE_END_RE.search(cleaned):
         return False
     words = cleaned.split()
     if not words:
@@ -428,6 +433,8 @@ def is_dangling_clause(text: str) -> bool:
     cleaned = " ".join(text.split()).strip()
     if not cleaned:
         return False
+    if _ELLIPSIS_END_RE.search(cleaned):
+        return True
     if has_terminal_sentence_punct(cleaned):
         return False
     words = cleaned.split()
@@ -449,6 +456,12 @@ def stitch_english_clauses(first: str, second: str) -> str:
         return right
     if not right:
         return left
+
+    # Strip trailing Whisper mid-sentence ellipsis ("feeding in what you..." + "have to the machine.")
+    if _ELLIPSIS_END_RE.search(left):
+        left = re.sub(r"(?:\.{2,}|…)+$", "", left).strip()
+        if not left:
+            return right
 
     # Clean forced-split partial-word hyphenation (e.g. "between a per-" + "person and...").
     left_words = left.split()
@@ -592,6 +605,7 @@ class SentenceAggregator:
         asr_ms: int = 0,
         device: str = "",
         forced_split: bool = False,
+        allow_pending_hold: bool = True,
         now_mono: float | None = None,
     ) -> list[AggregatedAction]:
         cleaned = " ".join(en.split()).strip()
@@ -612,7 +626,8 @@ class SentenceAggregator:
                 cleaned,
                 asr_ms=asr_ms,
                 device=device,
-                hold_non_terminal=forced_split,
+                hold_non_terminal=forced_split and allow_pending_hold,
+                allow_pending_hold=allow_pending_hold,
                 now=now,
             )
 
@@ -629,8 +644,8 @@ class SentenceAggregator:
                 if idx == len(units) - 1
                 else max(u_start + 150, s_ms + int(round(span * (cursor_words / total_words))))
             )
-            # A trailing non-terminal unit after an internal period is ALWAYS the start of
-            # the next sentence — hold it so the next chunk completes it cleanly!
+            # In steady mode, hold trailing non-terminal unit after an internal period;
+            # in real-time sync mode (allow_pending_hold=False), emit immediately with 0ms hold!
             is_trailing = idx == len(units) - 1
             unit_actions = self._push_single_unit(
                 u_start,
@@ -638,7 +653,8 @@ class SentenceAggregator:
                 unit,
                 asr_ms=asr_ms,
                 device=device,
-                hold_non_terminal=is_trailing,
+                hold_non_terminal=is_trailing and allow_pending_hold,
+                allow_pending_hold=allow_pending_hold,
                 now=now,
             )
             actions.extend(unit_actions)
@@ -653,11 +669,14 @@ class SentenceAggregator:
         asr_ms: int,
         device: str,
         hold_non_terminal: bool,
+        allow_pending_hold: bool,
         now: float,
     ) -> list[AggregatedAction]:
         actions: list[AggregatedAction] = []
 
         def should_hold_text(txt: str) -> bool:
+            if not allow_pending_hold:
+                return False
             return is_dangling_clause(txt) or (
                 hold_non_terminal and not has_terminal_sentence_punct(txt)
             )
@@ -738,11 +757,20 @@ class SentenceAggregator:
             prev_words = len(prev.en.split())
             curr_words = len(cleaned.split())
             combined_duration = max(prev.end_ms, e_ms) - prev.start_ms
+            retro_gap = (
+                self.max_merge_gap_ms if allow_pending_hold else min(1200, self.max_merge_gap_ms)
+            )
+            retro_max_words = self.max_retro_words if allow_pending_hold else 18
+            retro_ok = (
+                (prev_words < 8 or curr_words <= 6 or is_dangling_clause(prev.en))
+                if allow_pending_hold
+                else (curr_words <= 4 and prev_words <= 14)
+            )
             if (
-                gap_ms <= self.max_merge_gap_ms
+                gap_ms <= retro_gap
                 and combined_duration <= self.max_retro_duration_ms
-                and (prev_words + curr_words) <= self.max_retro_words
-                and (prev_words < 8 or curr_words <= 6 or is_dangling_clause(prev.en))
+                and (prev_words + curr_words) <= retro_max_words
+                and retro_ok
             ):
                 stitched = stitch_english_clauses(prev.en, cleaned)
                 if stitched != prev.en:
@@ -985,7 +1013,7 @@ class AppSettings:
     api_model: str = "gpt-4o-mini"
     ollama_base: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5:7b"
-    chunk_seconds: float = 4.2
+    chunk_seconds: float = 2.4
     overlay_font_size: int = 22
     overlay_opacity: float = 0.86
     show_english: bool = True
@@ -995,14 +1023,15 @@ class AppSettings:
     overlay_width: int = 900
     overlay_locked: bool = False
     overlay_lines: int = 2
-    subtitle_mode: str = "steady"
-    reading_pace: str = "balanced"
-    min_hold_ms: int = 3200
+    subtitle_mode: str = "fast"
+    reading_pace: str = "brisk"
+    min_hold_ms: int = 1800
     idle_unload_s: int = 120
     glossary: str = DEFAULT_TECH_GLOSSARY
     hf_mirror: str = "auto"
     vad_aggressiveness: str = "balanced"
     hotkeys_enabled: bool = True
+    settings_schema_version: int = SETTINGS_SCHEMA_VERSION
 
     def to_public_dict(self) -> dict[str, Any]:
         """Return API-safe dict without exposing plaintext ``api_key``."""
@@ -1130,7 +1159,30 @@ class SettingsStore:
             return AppSettings()
 
         base = AppSettings()
-        return self._merge_dict(base, raw)
+        schema_ver = int(raw.get("settings_schema_version", 1) or 1)
+        migrated = False
+        if schema_ver < SETTINGS_SCHEMA_VERSION:
+            # Automatically migrate sluggish v0.3.0 defaults to zero-lag live sync defaults
+            # while preserving all user customizations (API keys, glossary, theme, overlay coords).
+            patched = dict(raw)
+            if patched.get("chunk_seconds") in (4.2, 4.0, 3.0):
+                patched["chunk_seconds"] = base.chunk_seconds
+            if patched.get("subtitle_mode") == "steady":
+                patched["subtitle_mode"] = base.subtitle_mode
+            if patched.get("reading_pace") == "balanced":
+                patched["reading_pace"] = base.reading_pace
+            if patched.get("min_hold_ms") == 3200:
+                patched["min_hold_ms"] = base.min_hold_ms
+            patched["settings_schema_version"] = SETTINGS_SCHEMA_VERSION
+            raw = patched
+            migrated = True
+        merged = self._merge_dict(base, raw)
+        if migrated:
+            try:
+                self._save_locked(merged)
+            except Exception:
+                pass
+        return merged
 
     def _merge_dict(self, current: AppSettings, updates: dict[str, Any]) -> AppSettings:
         asr_model = str(updates.get("asr_model", current.asr_model)).strip()
@@ -1224,7 +1276,7 @@ class SettingsStore:
                 or current.ollama_model
             ),
             chunk_seconds=_clamp_float(
-                updates.get("chunk_seconds", current.chunk_seconds), current.chunk_seconds, 2.0, 6.5
+                updates.get("chunk_seconds", current.chunk_seconds), current.chunk_seconds, 1.5, 6.5
             ),
             overlay_font_size=_clamp_int(
                 updates.get("overlay_font_size", current.overlay_font_size),
@@ -1273,6 +1325,7 @@ class SettingsStore:
             hf_mirror=hf_mirror,
             vad_aggressiveness=vad_aggr,
             hotkeys_enabled=hotkeys_enabled,
+            settings_schema_version=SETTINGS_SCHEMA_VERSION,
         )
 
     def get(self) -> AppSettings:
@@ -2026,12 +2079,19 @@ class LivePipelineController:
                 self.broadcaster.publish(seg.to_event())
                 return
 
-            # Fast mode: throttle interim ZH draft translations to >= 1.2s interval.
+            # Fast/Live-Sync mode: throttle interim ZH draft translations cleanly (>= 0.65s)
+            # and skip 1–2 word incomplete bursts (e.g. "Bye." / "And their") so drafts stay
+            # clean, accurate, and never burn an HTTP slot on partial syllables!
             now = time.monotonic()
-            should_translate = (now - self._last_draft_translate_ts) >= _FAST_DRAFT_MIN_INTERVAL_S
+            word_count = len(en.split())
+            should_translate = (
+                word_count >= 3
+                and (now - self._last_draft_translate_ts) >= _FAST_DRAFT_MIN_INTERVAL_S
+            )
             provisional_zh = ""
             if (
-                self._latest_subtitle is not None
+                word_count >= 3
+                and self._latest_subtitle is not None
                 and self._latest_subtitle.id == seg_id
                 and not self._latest_subtitle.is_final
             ):
@@ -2219,6 +2279,8 @@ class LivePipelineController:
         device: str,
         forced_split: bool = False,
     ) -> None:
+        with self._lock:
+            allow_hold = self._subtitle_mode != "fast"
         actions = self._aggregator.push_final(
             start_ms,
             end_ms,
@@ -2226,6 +2288,7 @@ class LivePipelineController:
             asr_ms=asr_ms,
             device=device,
             forced_split=forced_split,
+            allow_pending_hold=allow_hold,
         )
         for action in actions:
             self._apply_aggregated_action(session_token, action)
@@ -2251,8 +2314,21 @@ class LivePipelineController:
 
     def _enqueue_vad_segment(self, seg: AudioSegment) -> None:
         if not seg.is_final:
-            if self._asr_queue.qsize() >= 2:
-                return
+            # Latest-wins eviction: drop stale waiting interim chunks while preserving all finals!
+            preserved: list[Any] = []
+            while True:
+                try:
+                    existing = self._asr_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(existing, AudioSegment) and not existing.is_final:
+                    continue
+                preserved.append(existing)
+            for item in preserved:
+                try:
+                    self._asr_queue.put_nowait(item)
+                except queue.Full:
+                    break
             try:
                 self._asr_queue.put_nowait(seg)
             except queue.Full:
@@ -2399,123 +2475,150 @@ class LivePipelineController:
             if eof_reached:
                 self._translate_queue.put(_EOFMarker(session_token=session_token))
 
-    def _translate_worker_loop(self, session_token: int) -> None:
-        while True:
-            item = self._translate_queue.get()
-            if item is None:
-                break
-            if isinstance(item, _EOFMarker):
-                if item.session_token == session_token:
-                    with self._lock:
-                        still_same = self._session_token == session_token and self._running
-                    if still_same:
-                        self._set_status(
-                            running=False, stage="idle", message="演示视频实时翻译已完成"
-                        )
-                        self._arm_idle_timer()
-                break
+    def _run_single_translation_job(
+        self, session_token: int, job: _TranslationJob, draft_gen: int
+    ) -> None:
+        if job.session_token != session_token:
+            return
+        trans_res = self.translator.translate(job.en, is_final=job.is_final)
+        total_latency_ms = max(0, job.asr_ms + trans_res.elapsed_ms)
+        err_msg = trans_res.error or ""
 
-            job = item
-            if job.session_token != session_token:
-                continue
+        with self._lock:
+            if job.session_token != self._session_token:
+                return
+            self._last_latency_ms = total_latency_ms
+            self._last_translation_error = err_msg
 
-            if not job.is_final:
-                skipped_stale = False
-                while not self._translate_queue.empty():
-                    try:
-                        nxt = self._translate_queue.get_nowait()
-                    except queue.Empty:
-                        break
-                    if nxt is None or isinstance(nxt, _EOFMarker):
-                        self._translate_queue.put(nxt)
-                        break
-                    if nxt.is_final:
-                        job = nxt
-                        break
-                    job = nxt
-                    skipped_stale = True
-                if skipped_stale and job.session_token != session_token:
-                    continue
-
-            trans_res = self.translator.translate(job.en, is_final=job.is_final)
-            total_latency_ms = max(0, job.asr_ms + trans_res.elapsed_ms)
-            err_msg = trans_res.error or ""
-
-            with self._lock:
-                if job.session_token != self._session_token:
-                    continue
-                self._last_latency_ms = total_latency_ms
-                self._last_translation_error = err_msg
-
-                if job.is_final:
-                    updated_seg: LiveSegment | None = None
-                    for idx in range(len(self._segments) - 1, -1, -1):
-                        existing = self._segments[idx]
-                        if existing.id == job.seg_id:
-                            if existing.edited:
-                                updated_seg = existing
-                                break
-                            # Ignore stale translation result if a newer merged English text
-                            # already superseded this job on the same segment id.
-                            if existing.en != job.en:
-                                updated_seg = None
-                                break
-                            final_zh = trans_res.zh or existing.zh
-                            updated_seg = LiveSegment(
-                                id=existing.id,
-                                start_ms=existing.start_ms,
-                                end_ms=existing.end_ms,
-                                en=existing.en,
-                                zh=final_zh,
-                                is_final=True,
-                                latency_ms=total_latency_ms,
-                                asr_ms=job.asr_ms,
-                                translate_ms=trans_res.elapsed_ms,
-                                starred=existing.starred,
-                                edited=existing.edited,
-                                device=job.device,
-                                provider=trans_res.provider,
-                                translating=False,
-                                translation_error=err_msg,
-                                reading_ms=compute_reading_ms(final_zh, existing.en, is_final=True),
-                                is_draft_only=False,
-                                merged=existing.merged,
-                            )
-                            self._segments[idx] = updated_seg
-                            if (
-                                self._latest_subtitle is not None
-                                and self._latest_subtitle.id == updated_seg.id
-                            ):
-                                self._latest_subtitle = updated_seg
+            if job.is_final:
+                updated_seg: LiveSegment | None = None
+                for idx in range(len(self._segments) - 1, -1, -1):
+                    existing = self._segments[idx]
+                    if existing.id == job.seg_id:
+                        if existing.edited:
+                            updated_seg = existing
                             break
-                    if updated_seg is not None:
-                        self.broadcaster.publish(updated_seg.to_event())
-                else:
-                    if (
-                        self._latest_subtitle is not None
-                        and self._latest_subtitle.id == job.seg_id
-                        and not self._latest_subtitle.is_final
-                    ):
-                        draft_seg = LiveSegment(
-                            id=job.seg_id,
-                            start_ms=job.start_ms,
-                            end_ms=job.end_ms,
-                            en=job.en,
-                            zh=trans_res.zh or self._latest_subtitle.zh,
-                            is_final=False,
+                        if existing.en != job.en:
+                            updated_seg = None
+                            break
+                        final_zh = trans_res.zh or existing.zh
+                        updated_seg = LiveSegment(
+                            id=existing.id,
+                            start_ms=existing.start_ms,
+                            end_ms=existing.end_ms,
+                            en=existing.en,
+                            zh=final_zh,
+                            is_final=True,
                             latency_ms=total_latency_ms,
                             asr_ms=job.asr_ms,
                             translate_ms=trans_res.elapsed_ms,
+                            starred=existing.starred,
+                            edited=existing.edited,
                             device=job.device,
                             provider=trans_res.provider,
                             translating=False,
                             translation_error=err_msg,
-                            reading_ms=0,
+                            reading_ms=compute_reading_ms(final_zh, existing.en, is_final=True),
                             is_draft_only=False,
-                            merged=False,
+                            merged=existing.merged,
                         )
-                        self._latest_subtitle = draft_seg
-                        self.broadcaster.publish(draft_seg.to_event())
+                        self._segments[idx] = updated_seg
+                        if (
+                            self._latest_subtitle is not None
+                            and self._latest_subtitle.id == updated_seg.id
+                        ):
+                            self._latest_subtitle = updated_seg
+                        break
+                if updated_seg is not None:
+                    self.broadcaster.publish(updated_seg.to_event())
+            else:
+                if draft_gen != self._draft_translate_gen:
+                    return
+                if (
+                    self._latest_subtitle is not None
+                    and self._latest_subtitle.id == job.seg_id
+                    and not self._latest_subtitle.is_final
+                ):
+                    draft_seg = LiveSegment(
+                        id=job.seg_id,
+                        start_ms=job.start_ms,
+                        end_ms=job.end_ms,
+                        en=job.en,
+                        zh=trans_res.zh or self._latest_subtitle.zh,
+                        is_final=False,
+                        latency_ms=total_latency_ms,
+                        asr_ms=job.asr_ms,
+                        translate_ms=trans_res.elapsed_ms,
+                        device=job.device,
+                        provider=trans_res.provider,
+                        translating=False,
+                        translation_error=err_msg,
+                        reading_ms=0,
+                        is_draft_only=False,
+                        merged=False,
+                    )
+                    self._latest_subtitle = draft_seg
+                    self.broadcaster.publish(draft_seg.to_event())
+
+    def _translate_worker_loop(self, session_token: int) -> None:
+        self._draft_translate_gen = getattr(self, "_draft_translate_gen", 0)
+        in_flight: set[concurrent.futures.Future[None]] = set()
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="live-tr-pool"
+        ) as pool:
+            while True:
+                item = self._translate_queue.get()
+                in_flight = {f for f in in_flight if not f.done()}
+                if item is None:
+                    break
+                if isinstance(item, _EOFMarker):
+                    if in_flight:
+                        concurrent.futures.wait(in_flight, timeout=15.0)
+                    if item.session_token == session_token:
+                        with self._lock:
+                            still_same = self._session_token == session_token and self._running
+                        if still_same:
+                            self._set_status(
+                                running=False, stage="idle", message="演示视频实时翻译已完成"
+                            )
+                            self._arm_idle_timer()
+                    break
+
+                job = item
+                if job.session_token != session_token:
+                    continue
+
+                if not job.is_final:
+                    skipped_stale = False
+                    while not self._translate_queue.empty():
+                        try:
+                            nxt = self._translate_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if nxt is None or isinstance(nxt, _EOFMarker):
+                            self._translate_queue.put(nxt)
+                            break
+                        if nxt.is_final:
+                            job = nxt
+                            break
+                        job = nxt
+                        skipped_stale = True
+                    if skipped_stale and job.session_token != session_token:
+                        continue
+
+                with self._lock:
+                    if not job.is_final:
+                        self._draft_translate_gen += 1
+                    gen = self._draft_translate_gen
+
+                if len(in_flight) >= 2:
+                    done_set, in_flight = concurrent.futures.wait(
+                        in_flight, return_when=concurrent.futures.FIRST_COMPLETED
+                    )
+                    del done_set
+
+                fut = pool.submit(self._run_single_translation_job, session_token, job, gen)
+                in_flight.add(fut)
 
     def start(
         self,

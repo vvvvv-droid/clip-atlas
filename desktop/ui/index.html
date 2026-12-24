@@ -265,13 +265,13 @@
                 id="quick-pace-btn"
                 class="pace-quick-chip"
                 type="button"
-                title="点击切换悬浮字幕阅读节奏 (慢读 / 标准 / 紧跟)"
+                title="点击切换悬浮字幕阅读节奏 (实时 / 标准 / 慢读)"
                 data-testid="quick-pace-btn"
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
                   <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/>
                 </svg>
-                <span id="quick-pace-label">节奏: 标准</span>
+                <span id="quick-pace-label">节奏: 实时</span>
               </button>
 
               <div class="feed-search-wrap">
@@ -573,20 +573,20 @@
         <div class="form-field">
           <label>阅读节奏</label>
           <div class="seg-control-inline" id="pace-pills" data-testid="pace-pills">
+            <button type="button" class="seg-opt is-active" data-pace="brisk" data-testid="pace-brisk">实时 (推荐)</button>
+            <button type="button" class="seg-opt" data-pace="balanced" data-testid="pace-balanced">标准</button>
             <button type="button" class="seg-opt" data-pace="relaxed" data-testid="pace-relaxed">慢读</button>
-            <button type="button" class="seg-opt is-active" data-pace="balanced" data-testid="pace-balanced">标准</button>
-            <button type="button" class="seg-opt" data-pace="brisk" data-testid="pace-brisk">紧跟</button>
           </div>
-          <span class="field-hint">自动保证每句最短停留时间，悬停悬浮窗即定格阅读，滚轮可回看最近 40 句。</span>
+          <span class="field-hint">「实时」零滞后紧跟口型，旧句自动上移留存 6–10 秒；悬停悬浮窗即定格阅读，滚轮可回看最近 40 句。</span>
         </div>
 
         <div class="form-field">
-          <label>实时字幕防闪模式</label>
+          <label>实时字幕同步模式</label>
           <div class="seg-control-inline" id="set-subtitle-mode" data-testid="set-subtitle-mode">
-            <button type="button" class="seg-opt is-active" data-mode="steady" data-testid="mode-steady">稳态防闪 (推荐)</button>
-            <button type="button" class="seg-opt" data-mode="fast" data-testid="mode-fast">极速草稿</button>
+            <button type="button" class="seg-opt is-active" data-mode="fast" data-testid="mode-fast">实时同步 (推荐)</button>
+            <button type="button" class="seg-opt" data-mode="steady" data-testid="mode-steady">稳态成句</button>
           </div>
-          <span class="field-hint">稳态模式将听写草稿隔离至底部微条，成句后一次呈现流畅中文，彻底告别跳屏。</span>
+          <span class="field-hint">「实时同步」边说边出中文且成句即刻锁定；「稳态成句」会等完整长句结束再出中文（略滞后 3–5 秒）。</span>
         </div>
 
         <div class="form-field">

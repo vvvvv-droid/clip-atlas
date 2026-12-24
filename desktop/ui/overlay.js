@@ -16,14 +16,14 @@
     { key: "wide", px: 1120, label: "宽屏" },
   ];
   const PACE_PRESETS = [
-    { key: "relaxed", mult: 1.35, label: "慢读" },
+    { key: "brisk", mult: 0.0, label: "实时" },
     { key: "balanced", mult: 1.0, label: "标准" },
-    { key: "brisk", mult: 0.65, label: "紧跟" },
+    { key: "relaxed", mult: 1.35, label: "慢读" },
   ];
   const PACE_MAP = {
-    relaxed: PACE_PRESETS[0],
+    brisk: PACE_PRESETS[0],
     balanced: PACE_PRESETS[1],
-    brisk: PACE_PRESETS[2],
+    relaxed: PACE_PRESETS[2],
   };
 
   const state = {
@@ -34,9 +34,9 @@
     lines: 2, // Default 2-line smooth rolling teleprompter (1 | 2 | 3)
     widthPx: 900,
     locked: false,
-    pace: "balanced", // "relaxed" | "balanced" | "brisk"
-    subtitleMode: "steady", // "steady" | "fast"
-    minHoldMs: 3200, // Configurable via settings.min_hold_ms
+    pace: "brisk", // "brisk" (zero-lag live conveyor) | "balanced" | "relaxed"
+    subtitleMode: "fast", // "fast" (live sync bilingual) | "steady"
+    minHoldMs: 1800, // Configurable via settings.min_hold_ms
 
     // Runtime & Interaction State
     running: false,
@@ -105,7 +105,7 @@
 
   function normalizePace(raw) {
     const key = String(raw || "").trim().toLowerCase();
-    return PACE_MAP[key] ? key : "balanced";
+    return PACE_MAP[key] ? key : "brisk";
   }
 
   function findWidthPreset(px) {
@@ -148,6 +148,13 @@
     }
 
     computeHoldMs(cue) {
+      // Zero-Lag Live Conveyor ("brisk" / 实时): never pile up FIFO timeline lag!
+      // Previous sentences glide upward into the 2/3-line rolling history stack where
+      // they remain bright & readable for 6–10+ seconds while new cues lock immediately.
+      if (state.pace === "brisk") {
+        return 260;
+      }
+
       const paceInfo = PACE_MAP[state.pace] || PACE_MAP.balanced;
       const minHold = clamp(Number(state.minHoldMs) || 3200, 1000, 6500);
       const cueReading =
@@ -367,6 +374,24 @@
     onFreezeStateChanged() {
       if (this.isFrozen()) {
         this._clearTimer();
+      } else if (state.pace === "brisk" && this.pendingQueue.length > 0) {
+        // Zero-lag live snap: flush all cues collected during hover/pause straight into
+        // the rolling history stack so user sees the latest live speech immediately while
+        // previous sentences remain right above & in 40-cue scroll-back history!
+        this._clearTimer();
+        const now = performance.now();
+        while (this.pendingQueue.length > 0) {
+          const item = this.pendingQueue.shift();
+          if (item) {
+            item.shownAt = now;
+            this.history.push(item);
+          }
+        }
+        if (this.history.length > MAX_HISTORY) {
+          this.history.splice(0, this.history.length - MAX_HISTORY);
+        }
+        this._onChange(true);
+        return;
       } else {
         this.scheduleNext();
       }
@@ -436,26 +461,23 @@
     state.draftText = "";
     dom.draftText.textContent = "";
     dom.draftBar.classList.add("is-empty");
-    dom.draftBar.classList.remove("has-draft");
+    dom.draftBar.classList.remove("has-draft", "has-zh-draft");
   }
 
   function updateDraftBar(seg) {
     if (!seg) return;
     const rawZh = (seg.zh || "").trim();
     const rawEn = (seg.en || "").trim();
-    let display = "";
-    if (state.subtitleMode === "fast" && rawZh) {
-      display = rawZh;
-    } else {
-      display = rawEn || rawZh;
-    }
+    const hasLiveZh = Boolean(rawZh) && state.subtitleMode === "fast";
+    const display = hasLiveZh ? rawZh : (rawEn || rawZh);
     if (!display) return;
 
     state.draftId = seg.id !== undefined && seg.id !== null ? String(seg.id) : null;
     state.draftText = display;
-    dom.draftText.textContent = "正在听写 · " + display;
+    dom.draftText.textContent = (hasLiveZh ? "实时 · " : "听写 · ") + display;
     dom.draftBar.classList.remove("is-empty");
     dom.draftBar.classList.add("has-draft");
+    dom.draftBar.classList.toggle("has-zh-draft", hasLiveZh);
 
     if (state.draftExpireTimer !== null) {
       window.clearTimeout(state.draftExpireTimer);
@@ -463,7 +485,7 @@
     state.draftExpireTimer = window.setTimeout(function () {
       state.draftExpireTimer = null;
       clearDraftBar();
-    }, 6500);
+    }, 5500);
   }
 
   // ========================================================================
@@ -501,7 +523,7 @@
     } else {
       dom.paceBtn.textContent = paceInfo.label;
     }
-    dom.paceBtn.classList.toggle("is-active", paceInfo.key !== "balanced");
+    dom.paceBtn.classList.toggle("is-active", paceInfo.key === "brisk" || paceInfo.key === "relaxed");
     dom.widthBtn.textContent = widthInfo.label;
     dom.lockBtn.classList.toggle("is-active", state.locked);
 

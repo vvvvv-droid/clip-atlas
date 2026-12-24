@@ -27,6 +27,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -548,12 +549,18 @@ class _Win32WindowController:
             pass
 
     def apply_overlay_styles(self, window: Any, *, locked: bool) -> bool:
-        """Apply WS_EX_NOACTIVATE + WS_EX_TOPMOST + WS_EX_TOOLWINDOW (+ click-through + DWM)."""
+        """Apply WS_EX_NOACTIVATE + WS_EX_TOPMOST + WS_EX_TOOLWINDOW (+ click-through + DWM).
+
+        IMPORTANT: Never mutate WinForms `Form.ShowInTaskbar` here — in .NET WinForms,
+        changing `ShowInTaskbar` destroys and recreates the native HWND mid-initialization,
+        which aborts Edge WebView2 `CreateCoreWebView2ControllerAsync` with `0x80004004`!
+        Setting `WS_EX_TOOLWINDOW` and clearing `WS_EX_APPWINDOW` via `SetWindowLongW`
+        hides the overlay from the taskbar & Alt+Tab cleanly without recreating the HWND.
+        """
         hwnd = self.resolve_hwnd(window)
         if hwnd is None or self._user32 is None or self._get_wl is None or self._set_wl is None:
             return False
 
-        self.hide_from_taskbar(window)
         try:
             hwnd_ptr = wintypes.HWND(hwnd)
             current = int(self._get_wl(hwnd_ptr, GWL_EXSTYLE))
@@ -930,11 +937,16 @@ class DesktopBridge:
 
     def mark_shutting_down(self) -> None:
         with self._lock:
+            if self._shutting_down:
+                return
             self._shutting_down = True
             timer = self._pos_save_timer
             self._pos_save_timer = None
             overlay = self._overlay_window
+            self._overlay_window = None
+            self._overlay_visible = False
             hotkeys = self._hotkeys
+            self._hotkeys = None
         if timer is not None:
             try:
                 timer.cancel()
@@ -951,9 +963,8 @@ class DesktopBridge:
             except Exception:
                 pass
 
-    @staticmethod
-    def _dispatch_js(window: Any, event_name: str, detail: dict[str, Any]) -> None:
-        if window is None:
+    def _dispatch_js(self, window: Any, event_name: str, detail: dict[str, Any]) -> None:
+        if window is None or self._shutting_down:
             return
         detail_json = json.dumps(detail, ensure_ascii=False)
         script = (
@@ -1385,11 +1396,8 @@ def run_gui_smoke_check(root_dir: Path, ui_dir: Path) -> int:
     import webview
 
     icon_path = _resolve_icon_path(root_dir)
-    webview_storage = default_data_dir() / "webview2"
-    try:
-        webview_storage.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        webview_storage = None
+    smoke_storage_ctx = tempfile.TemporaryDirectory(prefix="clipatlas_guismoke_wv2_")
+    webview_storage: Path | None = Path(smoke_storage_ctx.name)
 
     server = create_server(host="127.0.0.1", port=0, ui_dir=ui_dir)
     base_url = server.start_in_thread()
@@ -1427,11 +1435,17 @@ def run_gui_smoke_check(root_dir: Path, ui_dir: Path) -> int:
             ov_res = bridge.toggle_overlay(True)
             if not ov_res.get("visible"):
                 raise RuntimeError(f"Overlay failed to open: {ov_res!r}")
-            time.sleep(0.6)
+            ov_win = bridge._overlay_window
+            if ov_win is not None:
+                ov_loaded = threading.Event()
+                ov_win.events.loaded += lambda: ov_loaded.set()
+                ov_loaded.wait(8.0)
+            time.sleep(0.35)
             bridge.set_overlay_click_through(True)
             bridge.set_overlay_click_through(False)
             bridge.resize_overlay_preset(900, 3)
             bridge.toggle_overlay(False)
+            time.sleep(0.15)
 
             result.clear()
             result.update(
@@ -1453,6 +1467,7 @@ def run_gui_smoke_check(root_dir: Path, ui_dir: Path) -> int:
             )
         finally:
             bridge.mark_shutting_down()
+            time.sleep(0.15)
             try:
                 main_window.destroy()
             except Exception:
@@ -1484,6 +1499,10 @@ def run_gui_smoke_check(root_dir: Path, ui_dir: Path) -> int:
         bridge.mark_shutting_down()
         try:
             server.shutdown()
+        except Exception:
+            pass
+        try:
+            smoke_storage_ctx.cleanup()
         except Exception:
             pass
 

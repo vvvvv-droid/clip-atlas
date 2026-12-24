@@ -7,11 +7,11 @@
   "use strict";
 
   const PACE_LABELS = {
-    relaxed: "慢读",
+    brisk: "实时",
     balanced: "标准",
-    brisk: "紧跟",
+    relaxed: "慢读",
   };
-  const PACE_ORDER = ["relaxed", "balanced", "brisk"];
+  const PACE_ORDER = ["brisk", "balanced", "relaxed"];
   const SUBTITLE_EXTS = new Set([".vtt", ".srt", ".ass"]);
   const DEFAULT_PRESETS = {
     free: { translator_mode: "free" },
@@ -130,10 +130,10 @@
       api_model: "gpt-4o-mini",
       ollama_base: "http://127.0.0.1:11434",
       ollama_model: "qwen2.5:7b",
-      chunk_seconds: 4.2,
-      subtitle_mode: "steady",
-      reading_pace: "balanced",
-      min_hold_ms: 3200,
+      chunk_seconds: 2.4,
+      subtitle_mode: "fast",
+      reading_pace: "brisk",
+      min_hold_ms: 1800,
       idle_unload_s: 120,
       overlay_font_size: 22,
       overlay_opacity: 0.86,
@@ -147,8 +147,8 @@
     },
     drawerOverlayWidth: 900,
     drawerOverlayLines: 2,
-    drawerReadingPace: "balanced",
-    drawerSubtitleMode: "steady",
+    drawerReadingPace: "brisk",
+    drawerSubtitleMode: "fast",
     drawerTranslatorMode: "free",
     clearApiKeyPending: false,
     selectedSubtitlePaths: [],
@@ -618,12 +618,12 @@
   }
 
   function renderQuickPaceUI(pace) {
-    const key = PACE_LABELS[pace] ? pace : "balanced";
+    const key = PACE_LABELS[pace] ? pace : "brisk";
     if (dom.quickPaceLabel) {
       dom.quickPaceLabel.textContent = "节奏: " + PACE_LABELS[key];
     }
     if (dom.quickPaceBtn) {
-      dom.quickPaceBtn.classList.toggle("is-active", key !== "balanced");
+      dom.quickPaceBtn.classList.toggle("is-active", key === "brisk" || key === "relaxed");
     }
   }
 

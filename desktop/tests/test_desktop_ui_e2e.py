@@ -309,15 +309,15 @@ def test_api_health_runtime_settings_and_exports(tmp_path: Path) -> None:
             and models_payload["provider_presets"]
         )
 
-        # 4) v0.3.0 Default Settings & Persistence
+        # 4) Default Settings & Persistence (zero-lag live sync defaults)
         code, initial = _http_json(f"{base}/api/settings")
         assert code == 200
         assert initial["api_key"] == ""
         assert initial["api_key_set"] is False
-        assert initial["chunk_seconds"] == pytest.approx(4.2, abs=0.05)
-        assert initial["subtitle_mode"] == "steady"
-        assert initial["reading_pace"] == "balanced"
-        assert initial["min_hold_ms"] == 3200
+        assert initial["chunk_seconds"] == pytest.approx(2.4, abs=0.05)
+        assert initial["subtitle_mode"] == "fast"
+        assert initial["reading_pace"] == "brisk"
+        assert initial["min_hold_ms"] == 1800
         assert initial["overlay_lines"] == 2
         assert initial["idle_unload_s"] == 120
 
@@ -1065,13 +1065,13 @@ def test_desktop_ui_main_and_overlay_e2e_with_screenshots(tmp_path: Path) -> Non
                     mirror_dir,
                 )
 
-                # Test interactive overlay controls: pace toggle, font A+/A-, opacity, bilingual, width, lock
+                # Test interactive overlay controls: pace toggle (实时 -> 标准 -> 慢读 -> 实时), font A+/A-, opacity, bilingual, width, lock
                 overlay_page.get_by_test_id("ov-pace-btn").click()
-                expect(overlay_page.get_by_test_id("ov-pace-btn")).to_contain_text("紧跟")
+                expect(overlay_page.get_by_test_id("ov-pace-btn")).to_contain_text("标准")
                 overlay_page.get_by_test_id("ov-pace-btn").click()
                 expect(overlay_page.get_by_test_id("ov-pace-btn")).to_contain_text("慢读")
                 overlay_page.get_by_test_id("ov-pace-btn").click()
-                expect(overlay_page.get_by_test_id("ov-pace-btn")).to_contain_text("标准")
+                expect(overlay_page.get_by_test_id("ov-pace-btn")).to_contain_text("实时")
 
                 overlay_page.locator("#ov-font-inc").click()
                 expect(overlay_page.get_by_test_id("overlay-zh")).to_have_css("font-size", "24px")
@@ -1192,14 +1192,14 @@ def test_desktop_ui_main_and_overlay_e2e_with_screenshots(tmp_path: Path) -> Non
                 )
                 assert row_count >= 2, f"Expected >=2 finalized mock cues, got {row_count}"
 
-                # Test quick pace chip cycling right in live feed toolbar
-                expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("标准")
+                # Test quick pace chip cycling right in live feed toolbar (实时 -> 标准 -> 慢读 -> 实时)
+                expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("实时")
                 page.get_by_test_id("quick-pace-btn").click()
-                expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("紧跟")
+                expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("标准")
                 page.get_by_test_id("quick-pace-btn").click()
                 expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("慢读")
                 page.get_by_test_id("quick-pace-btn").click()
-                expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("标准")
+                expect(page.get_by_test_id("quick-pace-btn")).to_contain_text("实时")
 
                 # Star last cue & verify star filter
                 target_row = final_rows.nth(row_count - 1)

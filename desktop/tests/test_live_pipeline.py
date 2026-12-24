@@ -611,11 +611,11 @@ def test_decoupled_nonblocking_translation_does_not_stall_asr(tmp_path: Path) ->
 def test_settings_store_persistence_and_api_key_protection(tmp_path: Path) -> None:
     store = SettingsStore(data_dir=tmp_path)
     defaults = store.get()
-    assert defaults.chunk_seconds == 4.2
+    assert defaults.chunk_seconds == 2.4
     assert defaults.overlay_lines == 2
-    assert defaults.subtitle_mode == "steady"
-    assert defaults.reading_pace == "balanced"
-    assert defaults.min_hold_ms == 3200
+    assert defaults.subtitle_mode == "fast"
+    assert defaults.reading_pace == "brisk"
+    assert defaults.min_hold_ms == 1800
     assert defaults.idle_unload_s == 120
 
     secret = "sk-live-secret-abcdef1234"
@@ -1248,6 +1248,8 @@ def test_steady_mode_anti_flicker_vs_fast_mode_and_reading_ms(tmp_path: Path) ->
             return [_FakeWhisperSeg(asr_outputs[idx])], {}
 
     store = SettingsStore(data_dir=tmp_path)
+    assert store.get().subtitle_mode == "fast"
+    store.update({"subtitle_mode": "steady"})
     assert store.get().subtitle_mode == "steady"
     broadcaster = SSEBroadcaster()
     sub_q = broadcaster.subscribe()

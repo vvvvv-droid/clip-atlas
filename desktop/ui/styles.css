@@ -2474,20 +2474,20 @@ body.overlay-body {
   transition: opacity 220ms var(--ease-md3), color 220ms var(--ease-md3);
 }
 
-/* Previous sentence: warm legible soft white ~0.84em (NOT unreadable dark gray!) */
+/* Previous sentence: crisp legible warm white ~0.86em so upward-gliding lines stay readable 6–10s! */
 .ov-prev-1 {
-  font-size: max(14.5px, calc(var(--ov-font-size) * 0.84));
+  font-size: max(15px, calc(var(--ov-font-size) * 0.86));
   font-weight: 500;
   line-height: 1.32;
-  color: rgba(255, 255, 255, 0.80);
+  color: rgba(255, 255, 255, 0.88);
 }
 
-/* Oldest visible sentence in 3-line mode: calm softer white ~0.78em */
+/* Oldest visible sentence in 3-line mode: calm readable white ~0.78em */
 .ov-prev-2 {
   font-size: max(13.5px, calc(var(--ov-font-size) * 0.78));
   font-weight: 400;
   line-height: 1.3;
-  color: rgba(240, 244, 249, 0.62);
+  color: rgba(240, 244, 249, 0.72);
 }
 
 .ov-current-cue {
@@ -2557,9 +2557,9 @@ body.overlay-body {
   color: rgba(232, 236, 244, 0.84);
 }
 
-/* Band 3: Dedicated Fixed-Height Bottom Live-Draft Micro-Line (zero layout shift!) */
+/* Band 3: Dedicated Fixed-Height Bottom Live-Sync Micro-Line (zero layout shift!) */
 .overlay-draft-bar {
-  height: 26px;
+  height: 30px;
   padding: 0 18px;
   flex-shrink: 0;
   display: flex;
@@ -2567,7 +2567,7 @@ body.overlay-body {
   justify-content: center;
   gap: 7px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(8, 10, 15, 0.38);
+  background: rgba(8, 10, 15, 0.42);
   overflow: hidden;
   transition: background-color 180ms var(--ease-md3), border-color 180ms var(--ease-md3);
 }
@@ -2592,17 +2592,27 @@ body.overlay-body {
   animation: livePulse 1.4s ease-in-out infinite;
 }
 
+.overlay-draft-bar.has-zh-draft .ov-draft-dot {
+  background: #81C995;
+}
+
 .ov-draft-text {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 400;
   line-height: 1.25;
-  color: rgba(194, 218, 255, 0.84);
+  color: rgba(194, 218, 255, 0.86);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
   opacity: 0;
-  transition: opacity 180ms var(--ease-md3);
+  transition: opacity 180ms var(--ease-md3), color 160ms var(--ease-md3);
+}
+
+.overlay-draft-bar.has-zh-draft .ov-draft-text {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: #E8F0FE;
 }
 
 .overlay-draft-bar.has-draft .ov-draft-text {

@@ -301,13 +301,13 @@ class AdaptiveVADChunker:
         self,
         sample_rate: int = TARGET_SAMPLE_RATE,
         *,
-        min_speech_s: float = 0.80,
-        max_chunk_s: float = 4.2,
-        silence_s: float = 0.60,
-        soft_pause_s: float = 0.30,
-        overlap_s: float = 0.35,
-        preroll_s: float = 0.30,
-        interim_interval_s: float = 0.80,
+        min_speech_s: float = 0.55,
+        max_chunk_s: float = 2.4,
+        silence_s: float = 0.42,
+        soft_pause_s: float = 0.20,
+        overlap_s: float = 0.25,
+        preroll_s: float = 0.25,
+        interim_interval_s: float = 0.55,
         min_rms_threshold: float = 0.010,
         emit_interim: bool = True,
         use_silero: bool = False,
@@ -367,17 +367,17 @@ class AdaptiveVADChunker:
     def set_aggressiveness(self, mode: str) -> None:
         cleaned = (mode or "balanced").strip().lower()
         if cleaned == "fast":
-            self.silence_samples_limit = max(1, int(0.45 * self.sample_rate))
-            self.soft_pause_samples_limit = max(1600, int(0.22 * self.sample_rate))
-            self.interim_interval_samples = max(1600, int(0.65 * self.sample_rate))
+            self.silence_samples_limit = max(1, int(0.32 * self.sample_rate))
+            self.soft_pause_samples_limit = max(1600, int(0.16 * self.sample_rate))
+            self.interim_interval_samples = max(1600, int(0.45 * self.sample_rate))
         elif cleaned == "accurate":
-            self.silence_samples_limit = max(1, int(0.72 * self.sample_rate))
-            self.soft_pause_samples_limit = max(1600, int(0.38 * self.sample_rate))
-            self.interim_interval_samples = max(1600, int(0.95 * self.sample_rate))
+            self.silence_samples_limit = max(1, int(0.58 * self.sample_rate))
+            self.soft_pause_samples_limit = max(1600, int(0.28 * self.sample_rate))
+            self.interim_interval_samples = max(1600, int(0.75 * self.sample_rate))
         else:
-            self.silence_samples_limit = max(1, int(0.60 * self.sample_rate))
-            self.soft_pause_samples_limit = max(1600, int(0.30 * self.sample_rate))
-            self.interim_interval_samples = max(1600, int(0.80 * self.sample_rate))
+            self.silence_samples_limit = max(1, int(0.42 * self.sample_rate))
+            self.soft_pause_samples_limit = max(1600, int(0.20 * self.sample_rate))
+            self.interim_interval_samples = max(1600, int(0.55 * self.sample_rate))
 
     def reset(self) -> None:
         """Reset internal streaming buffers and timeline clock."""
@@ -571,15 +571,12 @@ class AdaptiveVADChunker:
                 emitted.append(seg)
             return emitted
 
-        # 2) Soft clause micro-pause: only break on a breath pause once the clause has
-        #    accumulated >= 3.2s (or >= 76% of max_chunk_s for short test limits) so
-        #    natural clauses stay intact instead of slicing mid-sentence at 1.6s.
+        # 2) Soft clause micro-pause: break cleanly on natural breath pauses once >= 1.35s
+        #    (or >= 55% of max_chunk_s) so live subtitles stay tightly locked to speech!
         soft_floor = min(
-            int(self.sample_rate * 3.2),
-            max(int(self.sample_rate * 1.8), int(self.max_chunk_samples * 0.76)),
+            int(self.sample_rate * 1.50),
+            max(int(self.sample_rate * 1.05), int(self.max_chunk_samples * 0.55)),
         )
-        if self.max_chunk_samples >= int(self.sample_rate * 3.8):
-            soft_floor = max(int(self.sample_rate * 3.2), int(self.max_chunk_samples * 0.76))
         if (
             self._speech_len >= soft_floor
             and self._silence_samples >= self.soft_pause_samples_limit
