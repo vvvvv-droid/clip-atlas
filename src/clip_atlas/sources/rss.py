@@ -15,6 +15,7 @@ from typing_extensions import override
 from clip_atlas.errors import ExternalToolError, InputError
 from clip_atlas.schema import MediaBundle, RawChapter, SourceKind
 from clip_atlas.sources.ytdlp import (
+    MAX_DURATION_MS,
     chapters_from_dicts,
     optional_http_url,
     seconds_to_ms,
@@ -109,7 +110,7 @@ def parse_itunes_duration(raw: object) -> int:
         if part_ms is None:
             return 0
         total_ms = total_ms * 60 + part_ms
-    return total_ms
+    return total_ms if total_ms <= MAX_DURATION_MS else 0
 
 
 def _load_json(raw: bytes, label: str) -> object:
