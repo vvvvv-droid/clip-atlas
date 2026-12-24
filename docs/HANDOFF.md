@@ -3,7 +3,7 @@
 ## 当前状态
 - **阶段**: M2 v0.2 网页直出、Podcasting 2.0 RSS、三态智能播放降级与桌面安装包可行性评估已完工并实测验收
 - **分支**: `dev`
-- **验收基线**: `129 passed`（120 单元测试 + 9 Playwright 真实浏览器 `file://` & `http://127.0.0.1` E2E）｜**100.00% 语句覆盖率与 100.00% 分支覆盖率**（零 `# pragma: no cover`）｜`ruff check` / `ruff format --check` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 249L、`cli.py` 118L。
+- **验收基线**: `142 passed`（133 单元测试 + 9 Playwright 真实浏览器 `file://` & `http://127.0.0.1` E2E）｜**100.00% 语句覆盖率与 100.00% 分支覆盖率**（零 `# pragma: no cover`）｜`ruff check` / `ruff format --check` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 249L、`cli.py` 118L。
 - **关键变更 (ADR)**:
   1. **合入 v3.5 性能硬化与模块化拆分**：完整镜像合入 `clip-atlas-v3.5-final-bugfixed-100cov-v2.zip`（含 `scripts/guard_checks/` 8 模块拆分、硬红线 `MAX_GUARD_MODULE_LINES = 260`、跨文档同步与前端契约门禁、18.1x pHash 去重与 2x 检索建索引提速、4 个运行时交互 Bug 修复）。
   2. **后端与审计零漏洞硬化 (`sources/local.py`, `ingest/media.py`, `ingest/subtitles.py`, `analyze/__init__.py`, `analyze/keyframes.py`, `analyze/segmenter.py`, `render/builder.py`, `cli.py`)**：
@@ -41,10 +41,12 @@
 
   10. **安全审查 7 条阻断修复与自审残余加固（2026-12-19/23，红区受控更新 `vps/run-nightly.sh`, `scripts/guard_checks/{__init__,git_ops,frontend,js_lexer,py_imports,py_safety}.py`）**：夜间全量哈希 `.venv` + `.git/info` 及递归 `.nightly_runtime`，S1/S2 篡改即隔离 `.venv` 并拒跑 guard；`validate_http_url` 增加 DNS 解析校验（非 global 地址 fail-closed）与 yt-dlp `--max-filesize 2G`/字幕 10MB 上限；守卫 diff 全量 `--no-renames --no-ext-diff --no-textconv --text`，任意层级 `.gitattributes`/`.gitignore`/`.gitmodules`/`conftest.py`/`sitecustomize.py`/`usercustomize.py` 列红区；前端守卫补 `innerHTML +=`/转义属性名/别名/拼接下标/fetch/`<style>` 外链与 HTML 解析器属性检查，js_lexer 宁少抹不多抹；`subprocess.run` 禁 `**` 展开且 timeout 须正数，`from clip_atlas import <layer>` 纳入分层检查；`DIFF_ANTI_CHEAT` 补 `pytest.skip()` 且忽略引号字面量避免误伤单测样本。
 
+  11. **白天全仓审计：M2 时长溢出、yt-dlp id 路径穿越、工具解析回退与时长上限 SSOT（2026-12-24，红区受控更新 `src/clip_atlas/schema.py`）**：`seconds_to_ms` 对 `1e308` 等有限超大秒值二次 `isfinite` 并按上限丢弃，RSS `itunes:duration` 终值超限归零；`_safe_video_id` 拒绝 `/` `\\` NUL `.` `..`；`resolve_ffmpeg` / `_resolve_binary` 在 PATH 未命中时回退 `sys.executable` 同目录，与 `doctor`/`yt-dlp` 对齐；红区 ADR：将 `MAX_DURATION_MS = 3_600_000_000` 归口 `schema.py`，`ingest/media.py`、`sources/ytdlp.py`、`sources/rss.py` 统一引用，防止 M2 再次漏同步 ingest 已有上限。回归测试落位 `tests/unit/test_audit_20261224.py`，台账 D-032/D-033/D-034。
+
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
-2. 优先围绕 M2 新增边界做纯离线对抗压测：URL 混淆/重定向绕过、`yt-dlp` 异常章节与自动字幕 429 降级、畸形 Podcasting 2.0 JSON/RSS、三态播放器状态切换与导出剥离，新增测试写入独立 `tests/unit/test_nightly_YYYYMMDD.py`（严禁触发真实外网请求）。
-3. 下一阶段 M3（图文杂志视图强化、金句分享图、剪辑 EDL/CSV 与多集合集索引）及桌面安装包 MVP 由白天 Antigravity 在 `dev` 立项推进。
+2. 优先围绕 M2 新增边界做纯离线对抗压测：URL 混淆/重定向绕过、DNS TOCTOU 残余、`yt-dlp` 异常章节与自动字幕 429 降级、畸形 Podcasting 2.0 JSON/RSS、三态播放器状态切换与导出剥离，新增测试写入独立 `tests/unit/test_nightly_YYYYMMDD.py`（严禁触发真实外网请求）。
+3. 下一阶段 M3（图文杂志视图强化、金句分享图、剪辑 EDL/CSV 与多集合集索引）及桌面安装包 MVP 由白天 Antigravity 在 `dev` 立项推进；开工前先把本审计 PR 合入 `dev`，并确认 `docs/HANDOFF.md` 的 `--verify-proof` 为 `[PASS]`。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=8b6af07 | code_tree=547521a64ca62507 | dirty=0 | mode=dev | utc=2026-12-23T09:43:49Z | tests=129 | branch_cov=100% | sig=d39448a987b09d2d
+GUARD_PROOF: sha=dc9c506 | code_tree=8cace6eef585ceff | dirty=0 | mode=dev | utc=2026-12-24T05:40:00Z | tests=142 | branch_cov=100% | sig=8b228a774f5f2816

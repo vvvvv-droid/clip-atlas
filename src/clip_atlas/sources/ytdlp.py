@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from clip_atlas import schema
 from clip_atlas.errors import ExternalToolError, InputError
 from clip_atlas.schema import SUBTITLE_EXTS, MediaBundle, MediaFingerprint, RawChapter, SourceKind
 from clip_atlas.sources.local import AUDIO_EXTS, VIDEO_EXTS, compute_file_fingerprint
@@ -30,10 +31,7 @@ LANG_SEPARATORS = ("-", "_")
 WEB_CHAPTER_KEYS = ("start_time", "end_time")
 MAX_CONTROL_CODEPOINT = 0x20
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
-# yt-dlp aborts downloads over --max-filesize; 2 GiB is far above a typical
-# episode/lecture yet bounds disk fill from a hostile source. Subtitles are
-# not covered by that flag, so they get their own 10 MiB cap (as in rss.py).
-MAX_MEDIA_FILESIZE = "2G"
+MAX_MEDIA_FILESIZE = "2G"  # yt-dlp --max-filesize; subtitles use MAX_SUBTITLE_BYTES
 MAX_SUBTITLE_BYTES = 10_485_760
 NUMERIC_HOST_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*$")
 
@@ -119,7 +117,10 @@ def seconds_to_ms(value: object) -> int | None:
         return None
     if not math.isfinite(seconds) or seconds < 0:
         return None
-    return round(seconds * 1000)
+    scaled = seconds * 1000
+    if not math.isfinite(scaled) or scaled > schema.MAX_DURATION_MS:
+        return None
+    return round(scaled)
 
 
 def build_raw_chapters(
@@ -290,6 +291,13 @@ def _find_media(work_dir: Path, video_id: str) -> Path:
     raise ExternalToolError(f"yt-dlp reported success but no media file for '{video_id}' exists.")
 
 
+def _safe_video_id(video_id: str) -> str:
+    vid = video_id.strip()
+    if (not vid) or ("/" in vid) or ("\\" in vid) or ("\x00" in vid) or vid in {".", ".."}:
+        raise ExternalToolError(f"yt-dlp returned an unsafe video id: {vid!r}")
+    return vid
+
+
 def optional_http_url(value: object) -> str | None:
     """Return a validated public http(s) URL, or None for non-strings / forbidden URLs.
 
@@ -312,9 +320,10 @@ def load_web_source(options: WebSourceOptions) -> MediaBundle:
     options.work_dir.mkdir(parents=True, exist_ok=True)
     exe = _resolve_ytdlp(options.ytdlp_bin)
     info = _run_ytdlp(_build_command(exe, options, url))
-    video_id = info.get("id")
-    if not isinstance(video_id, str) or not video_id.strip():
+    raw_id = info.get("id")
+    if not isinstance(raw_id, str):
         raise ExternalToolError("yt-dlp JSON payload is missing a string 'id'.")
+    video_id = _safe_video_id(raw_id)
     duration_ms = seconds_to_ms(info.get("duration")) or 0
     media_path: Path | None = None
     fingerprint = MediaFingerprint()
@@ -326,9 +335,7 @@ def load_web_source(options: WebSourceOptions) -> MediaBundle:
     subtitles = _select_subtitles(options.work_dir, video_id, options.sub_langs)
     if not subtitles and _maybe_fetch_auto_subtitles(exe, options, url, info):
         subtitles = _select_subtitles(options.work_dir, video_id, options.sub_langs)
-    logger.info(
-        "Loaded web source id=%s subs=%d download=%s", video_id, len(subtitles), options.download
-    )
+    logger.info("web source id=%s subs=%d download=%s", video_id, len(subtitles), options.download)
     return MediaBundle(
         source_kind=SourceKind.LOCAL_VIDEO if media_path is not None else SourceKind.WEB_VIDEO,
         title=user_title or (raw_title.strip() if isinstance(raw_title, str) else "") or video_id,

@@ -5,6 +5,7 @@ import logging
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -43,7 +44,8 @@ def resolve_ffmpeg(ffmpeg_bin: str = "ffmpeg") -> str:
     candidate = Path(ffmpeg_bin)
     if candidate.is_file():
         return str(candidate)
-    found = shutil.which(ffmpeg_bin)
+    sibling_dir = str(Path(sys.executable).resolve().parent)
+    found = shutil.which(ffmpeg_bin) or shutil.which(ffmpeg_bin, path=sibling_dir)
     if not found:
         raise ExternalToolError(f"Required external binary '{ffmpeg_bin}' was not found on PATH.")
     return found
