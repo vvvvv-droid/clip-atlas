@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from clip_atlas import schema
 from clip_atlas.errors import ExternalToolError, InputError
 from clip_atlas.schema import SUBTITLE_EXTS, MediaBundle, MediaFingerprint, RawChapter, SourceKind
 from clip_atlas.sources.local import AUDIO_EXTS, VIDEO_EXTS, compute_file_fingerprint
@@ -32,7 +33,6 @@ MAX_CONTROL_CODEPOINT = 0x20
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
 MAX_MEDIA_FILESIZE = "2G"  # yt-dlp --max-filesize; subtitles use MAX_SUBTITLE_BYTES
 MAX_SUBTITLE_BYTES = 10_485_760
-MAX_DURATION_MS = 3_600_000_000
 NUMERIC_HOST_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*$")
 
 
@@ -118,7 +118,7 @@ def seconds_to_ms(value: object) -> int | None:
     if not math.isfinite(seconds) or seconds < 0:
         return None
     scaled = seconds * 1000
-    if not math.isfinite(scaled) or scaled > MAX_DURATION_MS:
+    if not math.isfinite(scaled) or scaled > schema.MAX_DURATION_MS:
         return None
     return round(scaled)
 

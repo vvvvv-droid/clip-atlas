@@ -5,12 +5,13 @@ import logging
 import math
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from clip_atlas.errors import ExternalToolError
 from clip_atlas.ingest.subtitles import parse_subtitle_file
-from clip_atlas.schema import Cue, MediaBundle, ParsedMedia, RawChapter, SourceKind
+from clip_atlas.schema import MAX_DURATION_MS, Cue, MediaBundle, ParsedMedia, RawChapter, SourceKind
 
 logger = logging.getLogger(__name__)
 FFPROBE_TIMEOUT_SEC = 30
@@ -18,7 +19,6 @@ DUAL_TRACK_COUNT = 2
 BILINGUAL_SYNC_TOLERANCE_MS = 600
 MIN_DUAL_SYNC_RATIO = 0.5
 MAX_FPS = 1000.0
-MAX_DURATION_MS = 3_600_000_000  # 1,000 hours upper bound
 
 
 @dataclass(frozen=True)
@@ -137,7 +137,8 @@ def _resolve_binary(name: str) -> str:
     candidate = Path(name)
     if candidate.is_file():
         return str(candidate)
-    found = shutil.which(name)
+    sibling_dir = str(Path(sys.executable).resolve().parent)
+    found = shutil.which(name) or shutil.which(name, path=sibling_dir)
     if not found:
         raise ExternalToolError(f"Required external binary '{name}' was not found on PATH.")
     return found

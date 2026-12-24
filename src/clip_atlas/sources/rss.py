@@ -13,9 +13,8 @@ import feedparser
 from typing_extensions import override
 
 from clip_atlas.errors import ExternalToolError, InputError
-from clip_atlas.schema import MediaBundle, RawChapter, SourceKind
+from clip_atlas.schema import MAX_DURATION_MS, MediaBundle, RawChapter, SourceKind
 from clip_atlas.sources.ytdlp import (
-    MAX_DURATION_MS,
     chapters_from_dicts,
     optional_http_url,
     seconds_to_ms,

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from clip_atlas import sources
+from clip_atlas.analyze.keyframes import resolve_ffmpeg
 from clip_atlas.errors import ExternalToolError
+from clip_atlas.ingest.media import _parse_duration_ms, _resolve_binary
+from clip_atlas.schema import MAX_DURATION_MS
 from clip_atlas.sources import WebSourceOptions, rss, ytdlp
 
 PUBLIC_ADDRINFO = [(0, 0, 0, "", ("93.184.216.34", 0))]
@@ -93,3 +97,28 @@ def test_load_web_source_clamps_overflowing_yt_dlp_duration(tmp_path: Path) -> N
         bundle = sources.load_web_source(WebSourceOptions("https://v.ex/w", tmp_path))
     assert bundle.duration_ms == 0
     assert [ch.title for ch in bundle.embedded_chapters] == ["Intro"]
+
+
+def test_max_duration_ms_is_schema_ssot() -> None:
+    over_seconds = (MAX_DURATION_MS / 1000) + 1
+    assert MAX_DURATION_MS == 3_600_000_000
+    assert ytdlp.seconds_to_ms(MAX_DURATION_MS / 1000) == MAX_DURATION_MS
+    assert ytdlp.seconds_to_ms(over_seconds) is None
+    assert rss.parse_itunes_duration(str(int(over_seconds))) == 0
+    assert _parse_duration_ms(over_seconds) == 0
+
+
+def test_ffmpeg_and_ffprobe_resolve_from_interpreter_sibling_dir() -> None:
+    sibling = str(Path(sys.executable).resolve().parent)
+
+    def fake_which(name: str, path: str | None = None) -> str | None:
+        if path == sibling and name in {"ffmpeg", "ffprobe"}:
+            return str(Path(path) / name)
+        return None
+
+    with (
+        patch("clip_atlas.analyze.keyframes.shutil.which", side_effect=fake_which),
+        patch("clip_atlas.ingest.media.shutil.which", side_effect=fake_which),
+    ):
+        assert resolve_ffmpeg("ffmpeg") == str(Path(sibling) / "ffmpeg")
+        assert _resolve_binary("ffprobe") == str(Path(sibling) / "ffprobe")
