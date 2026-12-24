@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import webbrowser
@@ -1365,6 +1366,134 @@ def run_smoke_check(ui_dir: Path) -> int:
                 pass
 
 
+def _write_crash_log(exc: BaseException) -> Path | None:
+    """Persist full startup/runtime traceback to %LOCALAPPDATA%\\ClipAtlasStudio\\crash.log."""
+    try:
+        log_dir = default_data_dir()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "crash.log"
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        body = f"[{stamp}] Unhandled exception in ClipAtlas Studio\n{traceback.format_exc()}\n"
+        log_path.write_text(body, encoding="utf-8")
+        return log_path
+    except Exception:
+        return None
+
+
+def run_gui_smoke_check(root_dir: Path, ui_dir: Path) -> int:
+    """Launch real PyWebView Edge WebView2 main + overlay windows, verify load, and exit cleanly."""
+    import webview
+
+    icon_path = _resolve_icon_path(root_dir)
+    webview_storage = default_data_dir() / "webview2"
+    try:
+        webview_storage.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        webview_storage = None
+
+    server = create_server(host="127.0.0.1", port=0, ui_dir=ui_dir)
+    base_url = server.start_in_thread()
+    _wait_for_health(base_url, timeout_s=12.0)
+
+    bridge = DesktopBridge(base_url=base_url)
+    main_window = webview.create_window(
+        title=f"{MAIN_WINDOW_TITLE} (GUI Smoke)",
+        url=f"{base_url}/",
+        js_api=bridge,
+        width=1100,
+        height=768,
+        min_size=(860, 620),
+        background_color="#F8FAFD",
+    )
+    bridge.bind_main_window(main_window)
+
+    result: dict[str, Any] = {"gui_smoke_check": "failed", "error": "did not run"}
+    loaded_event = threading.Event()
+    main_window.events.loaded += lambda: loaded_event.set()
+
+    def _verify_and_close() -> None:
+        try:
+            if not loaded_event.wait(15.0):
+                raise TimeoutError("Main WebView2 window did not fire loaded event within 15s")
+            time.sleep(0.5)
+            probe = main_window.evaluate_js(
+                "({title: document.title, "
+                "hasApi: Boolean(window.pywebview && window.pywebview.api), "
+                "hasLiveBtn: Boolean(document.querySelector('[data-testid=\"live-toggle-btn\"]'))})"
+            )
+            if not isinstance(probe, dict) or not probe.get("hasLiveBtn"):
+                raise RuntimeError(f"Main DOM probe failed: {probe!r}")
+
+            ov_res = bridge.toggle_overlay(True)
+            if not ov_res.get("visible"):
+                raise RuntimeError(f"Overlay failed to open: {ov_res!r}")
+            time.sleep(0.6)
+            bridge.set_overlay_click_through(True)
+            bridge.set_overlay_click_through(False)
+            bridge.resize_overlay_preset(900, 3)
+            bridge.toggle_overlay(False)
+
+            result.clear()
+            result.update(
+                {
+                    "gui_smoke_check": "ok",
+                    "title": str(probe.get("title") or ""),
+                    "has_pywebview_api": bool(probe.get("hasApi")),
+                    "overlay_ok": True,
+                    "renderer": str(getattr(webview, "renderer", "") or ""),
+                }
+            )
+        except Exception as exc:
+            result.clear()
+            result.update(
+                {
+                    "gui_smoke_check": "failed",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+        finally:
+            bridge.mark_shutting_down()
+            try:
+                main_window.destroy()
+            except Exception:
+                pass
+
+    start_kwargs: dict[str, Any] = {"debug": False}
+    if icon_path is not None:
+        start_kwargs["icon"] = str(icon_path)
+    if webview_storage is not None:
+        start_kwargs["private_mode"] = False
+        start_kwargs["storage_path"] = str(webview_storage)
+
+    try:
+        if sys.platform == "win32":
+            webview.start(_verify_and_close, gui="edgechromium", **start_kwargs)
+        else:
+            webview.start(_verify_and_close, **start_kwargs)
+    except Exception as exc:
+        _write_crash_log(exc)
+        print(
+            json.dumps(
+                {"gui_smoke_check": "failed", "error": f"{type(exc).__name__}: {exc}"},
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        bridge.mark_shutting_down()
+        try:
+            server.shutdown()
+        except Exception:
+            pass
+
+    if result.get("gui_smoke_check") == "ok":
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    print(json.dumps(result, ensure_ascii=False), file=sys.stderr)
+    return 1
+
+
 def run_desktop_app(root_dir: Path, ui_dir: Path, port: int = 0, debug: bool = False) -> int:
     """Launch the native Windows 11 PyWebView desktop application."""
     import webview
@@ -1445,6 +1574,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Start local backend server, verify /api/health returns 200, and exit.",
     )
     parser.add_argument(
+        "--gui-smoke-check",
+        action="store_true",
+        help="Launch real Edge WebView2 main + overlay windows, verify DOM/bridge load, and exit.",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=0,
@@ -1466,7 +1600,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.smoke_check:
         return run_smoke_check(ui_dir=ui_dir)
-    return run_desktop_app(root_dir=root_dir, ui_dir=ui_dir, port=args.port, debug=args.debug)
+    if args.gui_smoke_check:
+        return run_gui_smoke_check(root_dir=root_dir, ui_dir=ui_dir)
+    try:
+        return run_desktop_app(root_dir=root_dir, ui_dir=ui_dir, port=args.port, debug=args.debug)
+    except Exception as exc:
+        _write_crash_log(exc)
+        raise
 
 
 if __name__ == "__main__":

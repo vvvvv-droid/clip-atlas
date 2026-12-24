@@ -1,51 +1,37 @@
-# ClipAtlas Studio v0.3.0 (Win11 Desktop + Real-Time EN→ZH Subtitle Translator)
+﻿# ClipAtlas Studio v0.3.0 (Win11 Desktop + Real-Time EN鈫抁H Subtitle Translator)
 
-**ClipAtlas Studio** 是基于 `clip-atlas` 构建的 **Windows 11 极致轻量化桌面应用**：一边播放任意英文视频，一边通过 Win11 原生 WASAPI Loopback（零虚拟声卡）实时识别并翻译为电影级双语悬浮中文字幕，看完一键导出为 `clip-atlas` 交互式离线 HTML 目录书、双语 `.srt` / `.vtt` 或 Markdown 笔记。
+**ClipAtlas Studio** 鏄熀浜?`clip-atlas` 鏋勫缓鐨?**Windows 11 鏋佽嚧杞婚噺鍖栨闈㈠簲鐢?*锛氫竴杈规挱鏀句换鎰忚嫳鏂囪棰戯紝涓€杈归€氳繃 Win11 鍘熺敓 WASAPI Loopback锛堥浂铏氭嫙澹板崱锛夊疄鏃惰瘑鍒苟缈昏瘧涓虹數褰辩骇鍙岃鎮诞涓枃瀛楀箷锛岀湅瀹屼竴閿鍑轰负 `clip-atlas` 浜や簰寮忕绾?HTML 鐩綍涔︺€佸弻璇?`.srt` / `.vtt` 鎴?Markdown 绗旇銆?
+## 鏍稿績浜偣
 
-## 核心亮点
+- **鏋佽嚧杞婚噺鍖栵紙`47.24 MB` 瀹夎鍖?/ `72 MB` 闂茬疆鍐呭瓨锛?*
+  - 鍩虹瀹夎鍖呬笉鍚?735 MB NVIDIA cuBLAS 鍐椾綑锛岄噰鐢?PyInstaller `--onedir` 绮剧粏鍓灊锛堢函 NumPy Type-II DCT 鏇夸唬 SciPy銆侀浂 PyAV 鍐椾綑锛? Inno Setup 6 `lzma2/ultra64` 鍥哄疄鍘嬬缉銆?  - **鎸夐渶 RTX GPU 鍔犻€?*锛氳嚜鍔ㄦ帰娴嬫湰鏈?CUDA 12 / 骞跺湪璁剧疆鎶藉眽鏀寔 **1 閿寜闇€瀹夎/鍗歌浇 RTX GPU 鍔犻€熷寘**锛屽湪 RTX 5060 Laptop GPU 涓婂疄娴?25 绉掕嫳鏂囧師澹板钩鍧囨祦寮?ASR 寤惰繜 **`70.2 ms`**锛堝崟閬?57脳 瀹炴椂锛夛紱鏃犵嫭鏄捐嚜鍔ㄦ棤缂濆洖閫€ CPU `int8`銆?  - **鐪熷疄鍐呭瓨鍥炴敹**锛氶噰鐢?Win11 `PrivateWorkingSetSize` 瀹炴椂鐩戞帶锛屽仠姝㈠悗绌洪棽鑷姩鍗歌浇妯″瀷涓庢樉瀛橈紙榛樿 120s锛夛紝骞舵敮鎸?1 閿墜鍔ㄩ噴鏀俱€?- **鐢靛奖绾ч槻闂睆鎮诞鍙岃瀛楀箷**
+  - **璇箟鏁村彞鑱氬悎 + 绋虫€侀槻闂ā寮?*锛氬熀浜?Silero VAD (`silero_vad_v6.onnx`) + 娈嬪彞缁帴鍚堝苟锛屽交搴曟秷闄ゅ崐鍙ユ埅鏂笌鑽夌鍙嶅鏀瑰啓銆?  - **鏅鸿兘闃呰鍋滅暀闃熷垪锛坄SubtitleReadingBuffer`锛?*锛氭寜涓枃瀛楁暟淇濊瘉姣忓彞闃呰鍋滅暀鏃堕暱锛坄鎱㈣` / `鏍囧噯` / `绱ц窡` 涓夋。锛夛紝榛樿 **`2 琛宍锛堟敮鎸?`1 / 2 / 3 琛宍锛夊钩婊戜笂婊戞粴鍔?*锛屽簳閮ㄧ嫭绔嬪惉鍐欏井鏉＄粷涓嶈鍐欏凡瀹氱涓枃銆?  - **鎮仠瀹氭牸 + 绉掔骇鍥炵湅 + 榧犳爣绌块€?*锛氶紶鏍囨偓鍋滆嚜鍔ㄥ畾鏍奸槄璇伙紱婊氳疆 / `鈼€ 鈻禶 / 鍏ㄥ眬蹇嵎閿?**`Alt+Shift+鈫?/ 鈫揱** 鍥炵湅鏈€杩?40 鍙ワ紱**`Alt+Shift+L`** 寮€鍚湡 Win32 榧犳爣绌块€忛攣瀹氾紙`WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT`锛夛紝鍏ㄥ睆鐪嬭棰戠粷涓嶆姠鐒︾偣銆佷笉璇Е杩涘害鏉°€?- **Google Material 3 鏋佺畝妗岄潰鐣岄潰**
+  - 浠呫€?*瀹炴椂缈昏瘧**銆?銆?*鐩綍涔﹀埗浣?*銆嶄袱鏍忥紝娴呰壊/娣辫壊涓婚涓€閿垏鎹紝鏀寔瀹炴椂瀛楀箷鎼滅储銆佲瓙 鏍囨槦閲嶇偣銆佸弻鍑诲師鍦版牎瀵广€佷互鍙?`HTML / SRT / VTT / Markdown` 鍥涙牸寮忓鍑恒€?  - 涓夌骇鑻辫瘧涓紩鎿庯細鍏嶉厤缃?Keep-Alive 鐩磋瘧锛堝甫澶氭簮鐔旀柇鍥為€€锛夈€丱penAI / DeepSeek / Qwen / Gemini 鍏煎 API锛? 鍙ヤ笂涓嬫枃 + 鍙紪杈戞湳璇〃 Glossary锛夈€佹湰鍦?Ollama銆?
+## 鐣岄潰棰勮
 
-- **极致轻量化（`46.44 MB` 安装包 / `72 MB` 闲置内存）**
-  - 基础安装包不含 735 MB NVIDIA cuBLAS 冗余，采用 PyInstaller `--onedir` 精细剪枝（纯 NumPy Type-II DCT 替代 SciPy、零 PyAV 冗余）+ Inno Setup 6 `lzma2/ultra64` 固实压缩。
-  - **按需 RTX GPU 加速**：自动探测本机 CUDA 12 / 并在设置抽屉支持 **1 键按需安装/卸载 RTX GPU 加速包**，在 RTX 5060 Laptop GPU 上实测 25 秒英文原声平均流式 ASR 延迟 **`70.2 ms`**（单遍 57× 实时）；无独显自动无缝回退 CPU `int8`。
-  - **真实内存回收**：采用 Win11 `PrivateWorkingSetSize` 实时监控，停止后空闲自动卸载模型与显存（默认 120s），并支持 1 键手动释放。
-- **电影级防闪屏悬浮双语字幕**
-  - **语义整句聚合 + 稳态防闪模式**：基于 Silero VAD (`silero_vad_v6.onnx`) + 残句续接合并，彻底消除半句截断与草稿反复改写。
-  - **智能阅读停留队列（`SubtitleReadingBuffer`）**：按中文字数保证每句阅读停留时长（`慢读` / `标准` / `紧跟` 三档），默认 **`2 行`（支持 `1 / 2 / 3 行`）平滑上滑滚动**，底部独立听写微条绝不覆写已定稿中文。
-  - **悬停定格 + 秒级回看 + 鼠标穿透**：鼠标悬停自动定格阅读；滚轮 / `◀ ▶` / 全局快捷键 **`Alt+Shift+↑ / ↓`** 回看最近 40 句；**`Alt+Shift+L`** 开启真 Win32 鼠标穿透锁定（`WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT`），全屏看视频绝不抢焦点、不误触进度条。
-- **Google Material 3 极简桌面界面**
-  - 仅「**实时翻译**」+「**目录书制作**」两栏，浅色/深色主题一键切换，支持实时字幕搜索、⭐ 标星重点、双击原地校对、以及 `HTML / SRT / VTT / Markdown` 四格式导出。
-  - 三级英译中引擎：免配置 Keep-Alive 直译（带多源熔断回退）、OpenAI / DeepSeek / Qwen / Gemini 兼容 API（3 句上下文 + 可编辑术语表 Glossary）、本地 Ollama。
-
-## 界面预览
-
-| 主界面（Google MD3 浅色） | 悬浮双语字幕（2 行滚动 + 独立听写条） |
+| 涓荤晫闈紙Google MD3 娴呰壊锛?| 鎮诞鍙岃瀛楀箷锛? 琛屾粴鍔?+ 鐙珛鍚啓鏉★級 |
 | :---: | :---: |
 | ![Main Light](docs/screenshots/01_live_light_main.png) | ![Overlay 2-Line](docs/screenshots/06_overlay_2line_rolling_draft.png) |
 
-| 悬停定格 + 零遮挡微工具栏 | 轻量化与加速管理设置抽屉 |
+| 鎮仠瀹氭牸 + 闆堕伄鎸″井宸ュ叿鏍?| 杞婚噺鍖栦笌鍔犻€熺鐞嗚缃娊灞?|
 | :---: | :---: |
 | ![Overlay Hover Freeze](docs/screenshots/07_overlay_hover_freeze_toolbar.png) | ![Lightweight Settings](docs/screenshots/03_settings_drawer_lightweight.png) |
 
-## 本地运行与打包（Windows 11）
-
+## 鏈湴杩愯涓庢墦鍖咃紙Windows 11锛?
 ```powershell
 cd desktop
 uv sync --extra dev --extra build
-# 如需本机开发期直接启用 RTX CUDA 12 加速（可选）：
-# uv sync --extra dev --extra build --extra cuda
+# 濡傞渶鏈満寮€鍙戞湡鐩存帴鍚敤 RTX CUDA 12 鍔犻€燂紙鍙€夛級锛?# uv sync --extra dev --extra build --extra cuda
 
-# 启动桌面应用
+# 鍚姩妗岄潰搴旂敤
 .\.venv\Scripts\python.exe app_main.py
 
-# 运行全量测试（21 项：后端 + Playwright 停留压测 + 真实语音验收）
-.\.venv\Scripts\pytest.exe -vv tests/test_live_pipeline.py tests/test_desktop_ui_e2e.py
+# 杩愯鍏ㄩ噺娴嬭瘯锛?1 椤癸細鍚庣 + Playwright 鍋滅暀鍘嬫祴 + 鐪熷疄璇煶楠屾敹锛?.\.venv\Scripts\pytest.exe -vv tests/test_live_pipeline.py tests/test_desktop_ui_e2e.py
 
-# 一键构建超轻量 Win11 安装包（需安装 Inno Setup 6）
-powershell -ExecutionPolicy Bypass -File packaging\build_win11.ps1
+# 涓€閿瀯寤鸿秴杞婚噺 Win11 瀹夎鍖咃紙闇€瀹夎 Inno Setup 6锛?powershell -ExecutionPolicy Bypass -File packaging\build_win11.ps1
 ```
 
-## 文档与验收报告
-
-- [GitHub 高星同类项目调研与架构借鉴](docs/GITHUB_BENCHMARK_AND_ARCHITECTURE.md)
-- [Neon XHigh 深度审核与 100x 改造蓝图](docs/NEON_DEEP_AUDIT_AND_100X_PLAN.md)
-- [v0.3.0 极致瘦身与可读性实测报告](docs/V03_LIGHTWEIGHT_AND_READABILITY_REPORT.md)
+## 鏂囨。涓庨獙鏀舵姤鍛?
+- [GitHub 楂樻槦鍚岀被椤圭洰璋冪爺涓庢灦鏋勫€熼壌](docs/GITHUB_BENCHMARK_AND_ARCHITECTURE.md)
+- [Neon XHigh 娣卞害瀹℃牳涓?100x 鏀归€犺摑鍥綸(docs/NEON_DEEP_AUDIT_AND_100X_PLAN.md)
+- [v0.3.0 鏋佽嚧鐦﹁韩涓庡彲璇绘€у疄娴嬫姤鍛奭(docs/V03_LIGHTWEIGHT_AND_READABILITY_REPORT.md)

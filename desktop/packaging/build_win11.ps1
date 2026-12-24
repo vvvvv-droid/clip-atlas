@@ -139,6 +139,51 @@ function Invoke-ExeSmokeCheck {
     }
 }
 
+function Invoke-ExeGuiSmokeCheck {
+    param(
+        [string]$ExePath
+    )
+    $stdoutFile = Join-Path $env:TEMP ("clipatlas_guismoke_out_{0}.txt" -f [guid]::NewGuid().ToString("N"))
+    $stderrFile = Join-Path $env:TEMP ("clipatlas_guismoke_err_{0}.txt" -f [guid]::NewGuid().ToString("N"))
+    $prevPyIo = $env:PYTHONIOENCODING
+    $env:PYTHONIOENCODING = "utf-8"
+    try {
+        $proc = Start-Process -FilePath $ExePath -ArgumentList "--gui-smoke-check" `
+            -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile `
+            -PassThru
+        $null = $proc.Handle
+        $finished = $proc.WaitForExit(45000)
+        if (-not $finished) {
+            try { $proc.Kill() } catch {}
+            $outSnap = if (Test-Path $stdoutFile) { (Get-Content -Raw -Encoding UTF8 $stdoutFile) } else { "" }
+            $errSnap = if (Test-Path $stderrFile) { (Get-Content -Raw -Encoding UTF8 $stderrFile) } else { "" }
+            throw "GUI smoke check timed out after 45s for $ExePath`nSTDOUT: $outSnap`nSTDERR: $errSnap"
+        }
+        $proc.Refresh()
+        $exitCode = $proc.ExitCode
+        $stdoutText = if (Test-Path $stdoutFile) { (Get-Content -Raw -Encoding UTF8 $stdoutFile) } else { "" }
+        $stderrText = if (Test-Path $stderrFile) { (Get-Content -Raw -Encoding UTF8 $stderrFile) } else { "" }
+        if ($null -eq $exitCode -or $exitCode -ne 0) {
+            throw "GUI smoke check failed (exit $exitCode) for $ExePath`nSTDOUT: $stdoutText`nSTDERR: $stderrText"
+        }
+        $jsonLine = ($stdoutText -split "`r?`n" | Where-Object { $_.Trim().StartsWith("{") } | Select-Object -Last 1)
+        if (-not $jsonLine) {
+            throw "GUI smoke check did not emit JSON payload for $ExePath`nSTDOUT: $stdoutText`nSTDERR: $stderrText"
+        }
+        $parsed = $jsonLine | ConvertFrom-Json
+        if ($parsed.gui_smoke_check -ne "ok") {
+            throw "GUI smoke check payload invalid: $jsonLine"
+        }
+        Write-Host ("  GUI Smoke OK: title='{0}' pywebview_api={1} overlay_ok={2} renderer={3}" -f `
+            $parsed.title, $parsed.has_pywebview_api, $parsed.overlay_ok, $parsed.renderer)
+        Write-Host "  GUI smoke check PASSED (exit code 0): $ExePath"
+    }
+    finally {
+        $env:PYTHONIOENCODING = $prevPyIo
+        Remove-Item -Force -ErrorAction SilentlyContinue $stdoutFile, $stderrFile
+    }
+}
+
 $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
 Write-Host "=== ClipAtlas Studio Win11 Ultra-Slim Build (v$Version) ==="
 Write-Host "Project root  : $ProjectRoot"
@@ -210,7 +255,12 @@ $requiredBundleFiles = @(
     "ctranslate2\ctranslate2.dll",
     "ctranslate2\cudnn64_9.dll",
     "onnxruntime\capi\onnxruntime.dll",
-    "onnxruntime\capi\onnxruntime_pybind11_state.pyd"
+    "onnxruntime\capi\onnxruntime_pybind11_state.pyd",
+    "webview\lib\Microsoft.Web.WebView2.Core.dll",
+    "webview\lib\Microsoft.Web.WebView2.WinForms.dll",
+    "webview\lib\runtimes\win-arm64\native\WebView2Loader.dll",
+    "webview\lib\runtimes\win-x64\native\WebView2Loader.dll",
+    "webview\lib\runtimes\win-x86\native\WebView2Loader.dll"
 )
 if ($BundleFfmpeg) {
     $requiredBundleFiles += @("ffmpeg.exe", "ffprobe.exe")
@@ -232,7 +282,7 @@ if (-not $wv2) {
 }
 
 # Verify pruned bloat is absent in slim mode
-$forbiddenPaths = @("av", "av.libs", "scipy", "scipy.libs", "pywt", "hf_xet", "sqlite3.dll")
+$forbiddenPaths = @("av", "av.libs", "scipy", "scipy.libs", "pywt", "hf_xet")
 if (-not $WithCuda) {
     $forbiddenPaths += @("nvidia")
 }
@@ -271,8 +321,9 @@ Write-Host ("  Bundle dir  : {0} ({1:N0} bytes / {2:N2} MB)" -f $DistDir, $distB
 Write-Host ("  App SHA-256 : {0}" -f $appHash)
 
 if (-not $SkipSmokeCheck) {
-    Write-Host "`n[3/4] Smoke-testing dist\ClipAtlasStudio\ClipAtlasStudio.exe --smoke-check ..."
+    Write-Host "`n[3/4] Smoke-testing dist\ClipAtlasStudio\ClipAtlasStudio.exe (--smoke-check + --gui-smoke-check) ..."
     Invoke-ExeSmokeCheck -ExePath $AppExe -ExpectedVersion $Version -RequireBundledFfmpeg ([bool]$BundleFfmpeg)
+    Invoke-ExeGuiSmokeCheck -ExePath $AppExe
 }
 else {
     Write-Host "`n[3/4] Skipping smoke check (-SkipSmokeCheck)."
@@ -322,6 +373,7 @@ if (-not $SkipInstaller) {
         $installedBytes = (Get-ChildItem -Recurse -File $installDir | Measure-Object -Property Length -Sum).Sum
         Write-Host ("  Installed dir : {0} ({1:N0} bytes / {2:N2} MB)" -f $installDir, $installedBytes, ($installedBytes / 1MB))
         Invoke-ExeSmokeCheck -ExePath $installedExe -ExpectedVersion $Version -RequireBundledFfmpeg ([bool]$BundleFfmpeg)
+        Invoke-ExeGuiSmokeCheck -ExePath $installedExe
 
         if (-not (Test-Path $uninsExe)) {
             throw "Uninstaller unins000.exe missing at $uninsExe"

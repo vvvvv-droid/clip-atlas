@@ -37,6 +37,7 @@ clip-atlas = { path = "..", editable = true }
 packages = ["backend"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
 
