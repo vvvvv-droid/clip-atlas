@@ -1,0 +1,874 @@
+"""Lightweight stdlib ThreadingHTTPServer for ClipAtlas Studio (JSON API, SSE, static UI, Range media)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import mimetypes
+import queue
+import re
+import threading
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from clip_atlas.errors import ClipAtlasError
+
+from backend import (
+    __version__,
+    default_data_dir,
+    default_output_dir,
+    find_demo_media,
+    inspect_cuda_runtime_status,
+    resolve_binary,
+    resolve_ui_dir,
+)
+from backend.asr_engine import FasterWhisperASR, detect_gpu_info, list_available_models
+from backend.atlas_bridge import (
+    PreviewRegistry,
+    RecentAtlasStore,
+    build_atlas_from_input,
+    export_live_session_to_atlas,
+    export_live_session_to_file,
+)
+from backend.audio_capture import list_audio_devices
+from backend.live_pipeline import LivePipelineController, SettingsStore, SSEBroadcaster
+from backend.runtime_manager import CudaRuntimeManager
+from backend.translator import (
+    PROVIDER_PRESETS,
+    SubtitleTranslator,
+    TranslatorConfig,
+    format_glossary_text,
+    parse_glossary,
+)
+
+logger = logging.getLogger(__name__)
+
+_LOOPBACK_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_MAX_JSON_BODY_BYTES = 1_048_576  # 1 MB
+_DIRECT_STATIC_NAMES = frozenset({"styles.css", "app.js", "overlay.js", "favicon.ico", "icon.svg"})
+
+mimetypes.add_type("application/javascript; charset=utf-8", ".js")
+mimetypes.add_type("text/css; charset=utf-8", ".css")
+mimetypes.add_type("image/svg+xml", ".svg")
+
+
+class _StudioHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        app_ctx: StudioAppContext,
+    ) -> None:
+        self.app_ctx = app_ctx
+        super().__init__(server_address, handler_cls)
+
+
+class StudioAppContext:
+    """Shared backend state attached to the HTTP server instance."""
+
+    def __init__(
+        self,
+        *,
+        ui_dir: Path | None = None,
+        data_dir: Path | None = None,
+        output_dir: Path | None = None,
+        asr_engine: FasterWhisperASR | None = None,
+        translator: SubtitleTranslator | None = None,
+    ) -> None:
+        self.ui_dir = resolve_ui_dir(ui_dir)
+        self.data_dir = default_data_dir(data_dir)
+        self.output_dir = default_output_dir(output_dir)
+        self.settings_store = SettingsStore(data_dir=self.data_dir)
+        self.broadcaster = SSEBroadcaster()
+        self.pipeline = LivePipelineController(
+            settings_store=self.settings_store,
+            broadcaster=self.broadcaster,
+            asr_engine=asr_engine,
+            translator=translator,
+        )
+        self.runtime_manager = CudaRuntimeManager(
+            data_dir=self.data_dir,
+            broadcaster=self.broadcaster,
+        )
+        self.registry = PreviewRegistry()
+        self.recent_store = RecentAtlasStore(data_dir=self.data_dir)
+        self.shutdown_event = threading.Event()
+
+
+def _parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | None:
+    """Parse HTTP Range header into inclusive ``(start, end)`` bounds, or None if unsatisfiable."""
+    if file_size <= 0:
+        return None
+    match = _RANGE_RE.match(range_header.strip())
+    if not match:
+        return None
+    raw_start, raw_end = match.group(1), match.group(2)
+    if not raw_start and not raw_end:
+        return None
+    if not raw_start:
+        suffix = int(raw_end)
+        if suffix <= 0:
+            return None
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+        return start, end
+    start = int(raw_start)
+    end = int(raw_end) if raw_end else file_size - 1
+    if start >= file_size:
+        return None
+    end = min(end, file_size - 1)
+    if end < start:
+        return None
+    return start, end
+
+
+class StudioRequestHandler(BaseHTTPRequestHandler):
+    """HTTP/1.1 request handler for static UI, REST JSON API, SSE stream, and Range media."""
+
+    protocol_version = "HTTP/1.1"
+    server: _StudioHTTPServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        logger.debug("HTTP %s - " + format, self.address_string(), *args)
+
+    @property
+    def ctx(self) -> StudioAppContext:
+        return self.server.app_ctx
+
+    def _cors_origin(self) -> str | None:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and _LOOPBACK_ORIGIN_RE.match(origin):
+            return origin
+        return None
+
+    def _send_common_headers(self) -> None:
+        origin = self._cors_origin()
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS, HEAD")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("X-Content-Type-Options", "nosniff")
+
+    def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._send_common_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_bytes(
+        self,
+        body: bytes,
+        content_type: str,
+        *,
+        status: int = 200,
+        cache_control: str = "no-cache",
+    ) -> None:
+        self.send_response(status)
+        self._send_common_headers()
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_len = self.headers.get("Content-Length", "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header.") from exc
+        if length < 0 or length > _MAX_JSON_BODY_BYTES:
+            raise ValueError("Request body too large.")
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        if not raw.strip():
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON object payload.")
+        return data
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_common_headers()
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def do_HEAD(self) -> None:
+        self._dispatch_get(head_only=True)
+
+    def do_GET(self) -> None:
+        self._dispatch_get(head_only=False)
+
+    def do_PATCH(self) -> None:
+        self._dispatch_mutation()
+
+    def do_POST(self) -> None:
+        self._dispatch_mutation()
+
+    def _dispatch_get(self, *, head_only: bool) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(parsed.path)
+
+        try:
+            if path == "/api/health":
+                self._handle_health()
+                return
+            if path == "/api/runtime/status":
+                self._handle_runtime_status()
+                return
+            if path == "/api/devices":
+                qs = urllib.parse.parse_qs(parsed.query)
+                refresh = qs.get("refresh", ["0"])[0].lower() in {"1", "true", "yes"}
+                self._handle_devices(force_refresh=refresh)
+                return
+            if path == "/api/models":
+                self._handle_models()
+                return
+            if path == "/api/settings":
+                self._handle_get_settings()
+                return
+            if path == "/api/live/history":
+                self._send_json(self.ctx.pipeline.get_history())
+                return
+            if path == "/api/atlas/recent":
+                items = self.ctx.recent_store.list_items(self.ctx.registry)
+                self._send_json({"ok": True, "items": items})
+                return
+            if path == "/api/live/stream":
+                if head_only:
+                    self.send_response(200)
+                    self._send_common_headers()
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                else:
+                    self._handle_live_stream()
+                return
+            if path.startswith("/api/atlas/preview/"):
+                token = path.removeprefix("/api/atlas/preview/").strip("/")
+                self._handle_atlas_preview(token)
+                return
+            if path.startswith("/api/atlas/media/"):
+                token = path.removeprefix("/api/atlas/media/").strip("/")
+                self._handle_atlas_media(token, head_only=head_only)
+                return
+
+            # Static UI routes.
+            if path in ("/", "/index.html"):
+                self._serve_ui_file("index.html")
+                return
+            if path in ("/overlay", "/overlay.html"):
+                self._serve_ui_file("overlay.html")
+                return
+            if path.startswith("/static/"):
+                rel = path.removeprefix("/static/")
+                self._serve_ui_file(rel)
+                return
+            stripped = path.lstrip("/")
+            if stripped in _DIRECT_STATIC_NAMES:
+                self._serve_ui_file(stripped)
+                return
+
+            self._send_json({"ok": False, "error": f"Not found: {path}"}, status=404)
+        except Exception as exc:
+            logger.exception("GET %s failed", path)
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def _dispatch_mutation(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(parsed.path)
+
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+            return
+
+        try:
+            if path.startswith("/api/live/segments/"):
+                raw_id = path.removeprefix("/api/live/segments/").strip("/")
+                self._handle_live_segment_patch(raw_id, payload)
+                return
+            if path == "/api/settings":
+                self._handle_post_settings(payload)
+                return
+            if path == "/api/runtime/release-memory":
+                self._handle_runtime_release_memory()
+                return
+            if path == "/api/runtime/install-cuda":
+                self._handle_runtime_install_cuda(payload)
+                return
+            if path == "/api/runtime/remove-cuda":
+                self._handle_runtime_remove_cuda()
+                return
+            if path == "/api/models/preload":
+                model_name = str(payload.get("model") or payload.get("id") or "").strip()
+                self._send_json(self.ctx.pipeline.preload_model(model_name))
+                return
+            if path == "/api/translator/test":
+                self._handle_translator_test(payload)
+                return
+            if path == "/api/live/start":
+                self._handle_live_start(payload)
+                return
+            if path == "/api/live/stop":
+                self._send_json(self.ctx.pipeline.stop())
+                return
+            if path == "/api/live/clear":
+                count = self.ctx.pipeline.clear()
+                self._send_json({"ok": True, "segments_count": count})
+                return
+            if path == "/api/live/star":
+                self._handle_live_star(payload)
+                return
+            if path == "/api/live/edit":
+                self._handle_live_edit(payload)
+                return
+            if path in ("/api/live/export-file", "/api/live/export"):
+                self._handle_live_export_file(payload)
+                return
+            if path == "/api/live/export-atlas":
+                self._handle_live_export_atlas(payload)
+                return
+            if path == "/api/atlas/build":
+                self._handle_atlas_build(payload)
+                return
+
+            self._send_json({"ok": False, "error": f"Not found: {path}"}, status=404)
+        except (ValueError, FileNotFoundError) as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except ClipAtlasError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            logger.exception("%s %s failed", self.command, path)
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def _handle_health(self) -> None:
+        gpu = detect_gpu_info()
+        cuda_rt = inspect_cuda_runtime_status(data_dir=self.ctx.data_dir)
+        ffmpeg_path = resolve_binary("ffmpeg")
+        demo_path = find_demo_media()
+        _devs, _def_id, wasapi_ok, _warn = list_audio_devices()
+        settings = self.ctx.settings_store.get()
+        rt = self.ctx.pipeline.runtime_telemetry()
+        self._send_json(
+            {
+                "ok": True,
+                "version": __version__,
+                "gpu_available": gpu.gpu_available,
+                "gpu_name": gpu.gpu_name,
+                "cublas_available": gpu.cublas_available,
+                "cuda_ready": gpu.cuda_ready,
+                "cuda_status_text": gpu.cuda_status_text,
+                "cuda_runtime_installed": cuda_rt["cuda_runtime_installed"],
+                "cuda_runtime_source": cuda_rt["cuda_runtime_source"],
+                "cuda_runtime_mb": cuda_rt["cuda_runtime_mb"],
+                "asr_backend": "faster-whisper",
+                "asr_device": settings.device_mode,
+                "asr_device_active": rt["asr_device_active"],
+                "active_asr_device": rt["active_asr_device"],
+                "asr_device_label": rt["asr_device_label"],
+                "asr_model_loaded": rt["asr_model_loaded"],
+                "memory_rss_mb": rt["memory_rss_mb"],
+                "idle_unload_s": settings.idle_unload_s,
+                "last_latency_ms": rt["last_latency_ms"],
+                "ffmpeg_ok": bool(ffmpeg_path),
+                "ffmpeg_path": ffmpeg_path or "",
+                "wasapi_ok": wasapi_ok,
+                "demo_available": demo_path is not None,
+                "demo_media_path": str(demo_path) if demo_path is not None else "",
+                "default_output_dir": str(self.ctx.output_dir),
+            }
+        )
+
+    def _handle_runtime_status(self) -> None:
+        settings = self.ctx.settings_store.get()
+        rt = self.ctx.pipeline.runtime_telemetry()
+        payload = self.ctx.runtime_manager.get_status(
+            asr_model=settings.asr_model,
+            asr_model_loaded=rt["asr_model_loaded"],
+            asr_device_active=rt["asr_device_active"],
+            asr_device_label=rt["asr_device_label"],
+            idle_unload_s=settings.idle_unload_s,
+            last_latency_ms=rt["last_latency_ms"],
+        )
+        self._send_json(payload)
+
+    def _handle_runtime_release_memory(self) -> None:
+        res = self.ctx.pipeline.release_memory()
+        status_code = int(res.pop("status_code", 200 if res.get("ok") else 400))
+        self._send_json(res, status=status_code)
+
+    def _handle_runtime_install_cuda(self, payload: dict[str, Any]) -> None:
+        wheel_url = str(payload.get("wheel_url") or "").strip() or None
+        local_wheel = str(payload.get("local_wheel_path") or "").strip() or None
+        sync = bool(payload.get("sync", False))
+        res = self.ctx.runtime_manager.start_install(
+            wheel_url=wheel_url, local_wheel_path=local_wheel, sync=sync
+        )
+        self._send_json(res, status=200 if res.get("ok") else 400)
+
+    def _handle_runtime_remove_cuda(self) -> None:
+        res = self.ctx.runtime_manager.remove_cuda()
+        self._send_json(res, status=200 if res.get("ok") else 409)
+
+    def _handle_devices(self, *, force_refresh: bool = False) -> None:
+        devices, default_id, wasapi_ok, warning = list_audio_devices(force_refresh=force_refresh)
+        self._send_json(
+            {
+                "ok": True,
+                "devices": [d.to_dict() for d in devices],
+                "default_device_id": default_id,
+                "wasapi_available": wasapi_ok,
+                "warning": warning,
+            }
+        )
+
+    def _handle_models(self) -> None:
+        settings = self.ctx.settings_store.get()
+        cache_dir = self.ctx.pipeline.asr.cache_dir
+        models = list_available_models(cache_dir=cache_dir)
+        self._send_json(
+            {
+                "ok": True,
+                "active_model": settings.asr_model,
+                "cache_dir": str(cache_dir),
+                "hf_mirror": settings.hf_mirror,
+                "hf_mirror_enabled": settings.hf_mirror == "on",
+                "models": models,
+                "provider_presets": list(PROVIDER_PRESETS),
+            }
+        )
+
+    def _handle_translator_test(self, payload: dict[str, Any]) -> None:
+        current = self.ctx.settings_store.get()
+        incoming_key = str(payload.get("api_key") or "").strip()
+        if not incoming_key or "••••" in incoming_key or incoming_key == "****":
+            effective_key = current.api_key
+        else:
+            effective_key = incoming_key
+
+        raw_glossary = payload.get("glossary")
+        if raw_glossary is None:
+            effective_glossary = current.glossary
+        elif isinstance(raw_glossary, str):
+            effective_glossary = raw_glossary
+        else:
+            effective_glossary = format_glossary_text(parse_glossary(raw_glossary))
+
+        cfg = TranslatorConfig(
+            mode=str(payload.get("translator_mode") or current.translator_mode).strip().lower(),
+            api_base=str(payload.get("api_base") or current.api_base).strip(),
+            api_key=effective_key,
+            api_model=str(payload.get("api_model") or current.api_model).strip(),
+            ollama_base=str(payload.get("ollama_base") or current.ollama_base).strip(),
+            ollama_model=str(payload.get("ollama_model") or current.ollama_model).strip(),
+            glossary=effective_glossary,
+        )
+        sample = str(payload.get("text") or "Large language models predict the next token.").strip()
+        res = self.ctx.pipeline.translator.test_connection(sample_text=sample, config_override=cfg)
+        self._send_json(res, status=200 if res.get("ok") else 400)
+
+    def _handle_get_settings(self) -> None:
+        data = self.ctx.settings_store.get().to_public_dict()
+        rt = self.ctx.pipeline.runtime_telemetry()
+        self._send_json({"ok": True, **data, **rt})
+
+    def _handle_post_settings(self, payload: dict[str, Any]) -> None:
+        updated = self.ctx.settings_store.update(payload)
+        self.ctx.pipeline.apply_settings(updated)
+        rt = self.ctx.pipeline.runtime_telemetry()
+        self._send_json({"ok": True, **updated.to_public_dict(), **rt})
+
+    def _handle_live_start(self, payload: dict[str, Any]) -> None:
+        raw_device = payload.get("device_id")
+        device_id = (
+            str(raw_device).strip() if isinstance(raw_device, str) and raw_device.strip() else None
+        )
+        raw_media = payload.get("media_path")
+        media_path = (
+            str(raw_media).strip() if isinstance(raw_media, str) and raw_media.strip() else None
+        )
+        raw_rate = payload.get("playback_rate")
+        playback_rate = None if raw_rate is None else float(raw_rate)
+        raw_pacing = payload.get("pacing")
+        pacing = (
+            str(raw_pacing).strip() if isinstance(raw_pacing, str) and raw_pacing.strip() else None
+        )
+        raw_max_dur = payload.get("max_duration_s")
+        max_duration_s = None if raw_max_dur is None else float(raw_max_dur)
+        raw_interval = payload.get("mock_interval_ms")
+        mock_interval = 250 if raw_interval is None else int(raw_interval)
+        res = self.ctx.pipeline.start(
+            device_id=device_id,
+            source_mode=str(payload.get("source_mode") or "loopback"),
+            media_path=media_path,
+            playback_rate=playback_rate,
+            pacing=pacing,
+            max_duration_s=max_duration_s,
+            mock_interval_ms=mock_interval,
+        )
+        self._send_json(res)
+
+    def _handle_live_segment_patch(self, raw_id: str, payload: dict[str, Any]) -> None:
+        try:
+            seg_id = int(raw_id)
+        except ValueError as exc:
+            raise ValueError(f"无效的字幕 id：{raw_id}") from exc
+        starred = (
+            None
+            if "starred" not in payload or payload["starred"] is None
+            else bool(payload["starred"])
+        )
+        en = str(payload["en"]) if "en" in payload and payload["en"] is not None else None
+        zh = str(payload["zh"]) if "zh" in payload and payload["zh"] is not None else None
+        if starred is None and en is None and zh is None:
+            raise ValueError("请提供 starred、en 或 zh 中至少一个字段。")
+        self._send_json(self.ctx.pipeline.mutate_segment(seg_id, starred=starred, en=en, zh=zh))
+
+    def _handle_live_star(self, payload: dict[str, Any]) -> None:
+        if "id" not in payload:
+            raise ValueError("缺少参数 id。")
+        seg_id = int(payload["id"])
+        starred = (
+            None
+            if "starred" not in payload or payload["starred"] is None
+            else bool(payload["starred"])
+        )
+        self._send_json(self.ctx.pipeline.star_segment(seg_id, starred=starred))
+
+    def _handle_live_edit(self, payload: dict[str, Any]) -> None:
+        if "id" not in payload:
+            raise ValueError("缺少参数 id。")
+        seg_id = int(payload["id"])
+        en = str(payload["en"]) if "en" in payload and payload["en"] is not None else None
+        zh = str(payload["zh"]) if "zh" in payload and payload["zh"] is not None else None
+        self._send_json(self.ctx.pipeline.edit_segment(seg_id, en=en, zh=zh))
+
+    def _handle_live_export_file(self, payload: dict[str, Any]) -> None:
+        segments, _session_media = self.ctx.pipeline.get_segments_snapshot()
+        settings = self.ctx.settings_store.get()
+        res = export_live_session_to_file(
+            segments=segments,
+            fmt=str(payload.get("format") or "srt"),
+            title=payload.get("title"),
+            output_path=payload.get("output_path"),
+            output_dir=payload.get("output_dir"),
+            starred_only=bool(payload.get("starred_only", False)),
+            default_out_dir=self.ctx.output_dir,
+            secret_to_guard=settings.api_key,
+        )
+        self._send_json(res)
+
+    def _handle_live_export_atlas(self, payload: dict[str, Any]) -> None:
+        segments, session_media = self.ctx.pipeline.get_segments_snapshot()
+        raw_media = str(payload.get("media_path") or "").strip()
+        override_media = Path(raw_media) if raw_media else session_media
+        settings = self.ctx.settings_store.get()
+        res = export_live_session_to_atlas(
+            segments=segments,
+            title=payload.get("title"),
+            output_path=payload.get("output_path"),
+            output_dir=payload.get("output_dir"),
+            media_path=override_media,
+            default_out_dir=self.ctx.output_dir,
+            registry=self.ctx.registry,
+            recent_store=self.ctx.recent_store,
+            secret_to_guard=settings.api_key,
+        )
+        self._send_json(res)
+
+    def _handle_atlas_build(self, payload: dict[str, Any]) -> None:
+        raw_subs = payload.get("subtitle_paths")
+        sub_list = [str(s) for s in raw_subs] if isinstance(raw_subs, list) else None
+        settings = self.ctx.settings_store.get()
+        res = build_atlas_from_input(
+            input_target=str(payload.get("input_target") or ""),
+            subtitle_paths=sub_list,
+            title=payload.get("title"),
+            download=bool(payload.get("download", False)),
+            rss=bool(payload.get("rss", False)),
+            episode=int(payload.get("episode") or 0),
+            output_dir=payload.get("output_dir"),
+            output_path=payload.get("output_path"),
+            default_out_dir=self.ctx.output_dir,
+            registry=self.ctx.registry,
+            recent_store=self.ctx.recent_store,
+            secret_to_guard=settings.api_key,
+        )
+        self._send_json(res)
+
+    def _write_sse_event(self, event: dict[str, Any]) -> None:
+        line = f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode()
+        self.wfile.write(line)
+        self.wfile.flush()
+
+    def _handle_live_stream(self) -> None:
+        sub_queue = self.ctx.broadcaster.subscribe()
+        try:
+            self.send_response(200)
+            self._send_common_headers()
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            self._write_sse_event(self.ctx.pipeline.current_status_event())
+            self._write_sse_event(self.ctx.settings_store.get().to_overlay_event())
+            latest = self.ctx.pipeline.latest_subtitle_event()
+            if latest is not None:
+                self._write_sse_event(latest)
+
+            last_ping = 0.0
+            while not self.ctx.shutdown_event.is_set():
+                try:
+                    event = sub_queue.get(timeout=0.5)
+                    if event is None:
+                        break
+                    self._write_sse_event(event)
+                except queue.Empty:
+                    last_ping += 0.5
+                    if last_ping >= 15.0:
+                        last_ping = 0.0
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            self.ctx.broadcaster.unsubscribe(sub_queue)
+
+    def _handle_atlas_preview(self, token: str) -> None:
+        html_path = self.ctx.registry.get_html(token)
+        if html_path is None:
+            self._send_json({"ok": False, "error": "预览页面不存在或已过期。"}, status=404)
+            return
+        body = html_path.read_bytes()
+        self._send_bytes(body, "text/html; charset=utf-8", cache_control="no-cache")
+
+    def _handle_atlas_media(self, token: str, *, head_only: bool) -> None:
+        media_path = self.ctx.registry.get_media(token)
+        if media_path is None:
+            self._send_json({"ok": False, "error": "未找到对应的本地媒体文件。"}, status=404)
+            return
+
+        file_size = media_path.stat().st_size
+        mime_type, _ = mimetypes.guess_type(str(media_path))
+        content_type = mime_type or "application/octet-stream"
+        range_header = self.headers.get("Range")
+
+        if range_header:
+            parsed_range = _parse_byte_range(range_header, file_size)
+            if parsed_range is None:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self._send_common_headers()
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+            start, end = parsed_range
+            length = end - start + 1
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self._send_common_headers()
+            self.send_header("Content-Type", content_type)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if not head_only:
+                self._stream_file_slice(media_path, start, length)
+            return
+
+        self.send_response(HTTPStatus.OK)
+        self._send_common_headers()
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(file_size))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if not head_only:
+            self._stream_file_slice(media_path, 0, file_size)
+
+    def _stream_file_slice(self, path: Path, offset: int, length: int) -> None:
+        chunk_size = 65_536
+        remaining = length
+        try:
+            with path.open("rb") as fh:
+                fh.seek(offset)
+                while remaining > 0:
+                    data = fh.read(min(chunk_size, remaining))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _serve_ui_file(self, relative_path: str) -> None:
+        ui_root = self.ctx.ui_dir.resolve()
+        candidate = (ui_root / relative_path.lstrip("/")).resolve()
+        try:
+            candidate.relative_to(ui_root)
+        except ValueError:
+            self._send_json({"ok": False, "error": "Forbidden path."}, status=403)
+            return
+        if not candidate.is_file():
+            self._send_json(
+                {"ok": False, "error": f"UI asset not found: {relative_path}"}, status=404
+            )
+            return
+
+        mime, _ = mimetypes.guess_type(str(candidate))
+        content_type = mime or "application/octet-stream"
+        if content_type.startswith("text/") and "charset=" not in content_type:
+            content_type = f"{content_type}; charset=utf-8"
+        self._send_bytes(candidate.read_bytes(), content_type, cache_control="no-cache")
+
+
+class ClipAtlasStudioServer:
+    """Managed lifecycle wrapper around the local loopback HTTP/SSE server."""
+
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        ui_dir: Path | None = None,
+        data_dir: Path | None = None,
+        output_dir: Path | None = None,
+        asr_engine: FasterWhisperASR | None = None,
+        translator: SubtitleTranslator | None = None,
+    ) -> None:
+        self.ctx = StudioAppContext(
+            ui_dir=ui_dir,
+            data_dir=data_dir,
+            output_dir=output_dir,
+            asr_engine=asr_engine,
+            translator=translator,
+        )
+        self._httpd = _StudioHTTPServer((host, port), StudioRequestHandler, app_ctx=self.ctx)
+        self.host = str(self._httpd.server_address[0])
+        self.port = int(self._httpd.server_address[1])
+        self._thread: threading.Thread | None = None
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def start_in_thread(self) -> str:
+        """Start serving in a daemon thread and return ``base_url``."""
+        if self._thread is not None and self._thread.is_alive():
+            return self.base_url
+        self.ctx.shutdown_event.clear()
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            kwargs={"poll_interval": 0.25},
+            name="clip-atlas-studio-http",
+            daemon=True,
+        )
+        self._thread.start()
+        return self.base_url
+
+    def serve_forever(self) -> None:
+        self.ctx.shutdown_event.clear()
+        self._httpd.serve_forever(poll_interval=0.25)
+
+    def shutdown(self) -> None:
+        """Stop live pipeline, close Keep-Alive sockets & SSE streams, and shut down HTTP server."""
+        self.ctx.shutdown_event.set()
+        try:
+            self.ctx.broadcaster.close_all()
+        except Exception:
+            pass
+        try:
+            self.ctx.pipeline.close()
+        except Exception:
+            pass
+        try:
+            self._httpd.shutdown()
+        except Exception:
+            pass
+        try:
+            self._httpd.server_close()
+        except Exception:
+            pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+        self._thread = None
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 0,
+    ui_dir: Path | None = None,
+    data_dir: Path | None = None,
+    output_dir: Path | None = None,
+    asr_engine: FasterWhisperASR | None = None,
+    translator: SubtitleTranslator | None = None,
+) -> ClipAtlasStudioServer:
+    """Create a configured ClipAtlas Studio loopback server (use ``port=0`` for free port)."""
+    return ClipAtlasStudioServer(
+        host=host,
+        port=port,
+        ui_dir=ui_dir,
+        data_dir=data_dir,
+        output_dir=output_dir,
+        asr_engine=asr_engine,
+        translator=translator,
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ClipAtlas Studio local HTTP/SSE backend")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    server = create_server(host=args.host, port=args.port)
+    print(f"ClipAtlas Studio backend listening on {server.base_url}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()
+
+
+__all__ = [
+    "ClipAtlasStudioServer",
+    "StudioAppContext",
+    "StudioRequestHandler",
+    "create_server",
+]

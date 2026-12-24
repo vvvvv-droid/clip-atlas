@@ -1,0 +1,52 @@
+﻿[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "clip-atlas-desktop"
+version = "0.3.0"
+description = "ClipAtlas Studio 鈥?Windows 11 lightweight real-time EN->ZH floating subtitle translator & interactive video atlas builder."
+requires-python = ">=3.11"
+dependencies = [
+    "clip-atlas>=0.1.0",
+    "pywebview>=5.3,<7.0",
+    "PyAudioWPatch>=0.2.12.6",
+    "faster-whisper>=1.1.0",
+    "numpy>=1.26,<3.0",
+    "yt-dlp>=2024.10.0",
+    "feedparser>=6.0,<7.0",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "nvidia-cublas-cu12==12.9.2.10; sys_platform == 'win32'",
+]
+build = [
+    "pyinstaller>=6.10",
+]
+dev = [
+    "pytest>=8.0",
+    "playwright>=1.48.0",
+    "ruff>=0.6.0",
+]
+
+[tool.uv.sources]
+clip-atlas = { path = "..", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "PIE"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["E402"]

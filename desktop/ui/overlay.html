@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="overlay-root">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClipAtlas 实时字幕</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234285F4'/%3E%3Cstop offset='1' stop-color='%231557B0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='3' y='3' width='58' height='58' rx='15' fill='url(%23g)'/%3E%3Cpath d='M16 15.5c0-1.4 1.5-2.2 2.7-1.5l12.6 7.5c1.1.7 1.1 2.3 0 3l-12.6 7.5c-1.2.7-2.7-.1-2.7-1.5v-15z' fill='%23fff'/%3E%3Crect x='15' y='38.5' width='36' height='5' rx='2.5' fill='%23fff'/%3E%3Crect x='15' y='46.5' width='25.5' height='4.2' rx='2.1' fill='%23C2E7FF'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="overlay-body">
+  <div class="overlay-stage">
+    <div
+      id="overlay-pill"
+      class="overlay-pill is-idle lines-2"
+      role="region"
+      aria-label="实时双语悬浮字幕"
+      data-testid="overlay-pill"
+    >
+      <!-- 1. Dedicated Top Chrome Strip: live audio EQ + calm freeze/queue/scrub status pills + hover toolbar (0px overlap with subtitles) -->
+      <div class="overlay-chrome" id="overlay-chrome" data-testid="overlay-chrome">
+        <div class="overlay-drag-strip pywebview-drag-region">
+          <div class="ov-audio-indicator" id="ov-audio-indicator" aria-hidden="true" data-testid="overlay-audio-indicator">
+            <span class="ov-eq-bar"></span>
+            <span class="ov-eq-bar"></span>
+            <span class="ov-eq-bar"></span>
+            <span class="ov-eq-bar"></span>
+          </div>
+
+          <div class="ov-lock-badge hidden" id="ov-lock-badge" data-testid="overlay-lock-badge">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+              <path d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 1 1 6 0v2H9V6z"/>
+            </svg>
+            <span>已穿透锁定 · Alt+Shift+L 解锁</span>
+          </div>
+
+          <button
+            type="button"
+            class="ov-status-pill ov-return-pill hidden"
+            id="ov-return-live-btn"
+            title="回到最新实时字幕"
+            data-testid="ov-return-live-btn"
+          >回看 -1 · 回最新</button>
+
+          <span
+            class="ov-status-pill hidden"
+            id="ov-state-pill"
+            data-testid="overlay-state-pill"
+          ></span>
+
+          <div class="ov-drag-grip" id="ov-drag-grip" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+              <path d="M11 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm0-6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm0-6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm6 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm0-6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zm0-6a2 2 0 1 1-4 0 2 2 0 0 1 4 0z"/>
+            </svg>
+            <span>拖动</span>
+          </div>
+        </div>
+
+        <div class="overlay-toolbar" id="overlay-toolbar" data-testid="overlay-toolbar">
+          <button id="ov-prev-btn" class="ov-btn ov-btn-icon" type="button" title="回看上一句 (滚轮上滑 / Alt+Shift+↑)" aria-label="回看上一句" data-testid="ov-prev-btn">◀</button>
+          <button id="ov-next-btn" class="ov-btn ov-btn-icon" type="button" title="下一句 / 回最新 (滚轮下滑 / Alt+Shift+↓)" aria-label="下一句" data-testid="ov-next-btn">▶</button>
+          <button id="ov-pause-btn" class="ov-btn ov-btn-icon" type="button" title="定格阅读 / 继续滚动" aria-label="定格或继续滚动" data-testid="ov-pause-btn">⏸</button>
+          <span class="ov-tb-sep" aria-hidden="true"></span>
+          <button id="ov-pace-btn" class="ov-btn ov-btn-pace" type="button" title="切换字幕阅读节奏 (慢读 / 标准 / 紧跟)" aria-label="切换字幕阅读节奏" data-testid="ov-pace-btn">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+              <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/>
+            </svg>
+            <span id="ov-pace-label">标准</span>
+          </button>
+          <button id="ov-lines-btn" class="ov-btn is-active" type="button" title="切换显示 1行 / 2行 / 3行 滚动字幕" aria-label="切换字幕行数" data-testid="ov-lines-btn">2行</button>
+          <button id="ov-bilingual-btn" class="ov-btn is-active" type="button" title="切换双语或仅中文" aria-label="切换双语或仅中文">双语</button>
+          <span class="ov-tb-sep" aria-hidden="true"></span>
+          <button id="ov-font-dec" class="ov-btn" type="button" title="减小字号" aria-label="减小字号">A-</button>
+          <button id="ov-font-inc" class="ov-btn" type="button" title="增大字号" aria-label="增大字号">A+</button>
+          <button id="ov-opacity-btn" class="ov-btn" type="button" title="切换背景透明度" aria-label="切换背景透明度">86%</button>
+          <button id="ov-width-btn" class="ov-btn" type="button" title="切换宽度预设 (紧凑/标准/宽屏)" aria-label="切换宽度预设" data-testid="ov-width-btn">标准</button>
+          <button id="ov-lock-btn" class="ov-btn" type="button" title="锁定鼠标穿透 (Alt+Shift+L 解锁)" aria-label="切换穿透锁定" data-testid="ov-lock-btn">穿透</button>
+          <button id="ov-close-btn" class="ov-btn ov-btn-close" type="button" title="隐藏悬浮字幕窗 (Alt+Shift+S)" aria-label="隐藏悬浮字幕窗">×</button>
+        </div>
+      </div>
+
+      <!-- 2. Committed Rolling Teleprompter Content (strictly below chrome & strictly above draft bar) -->
+      <div class="overlay-content pywebview-drag-region" id="overlay-content" data-testid="overlay-content">
+        <div class="ov-history-stack" id="ov-history-stack" data-testid="overlay-history-stack">
+          <p id="ov-prev-2" class="ov-prev ov-prev-2 hidden" data-testid="overlay-prev-2"></p>
+          <p id="ov-prev" class="ov-prev ov-prev-1 hidden" data-testid="overlay-prev"></p>
+        </div>
+        <div class="ov-current-cue" id="ov-current-cue">
+          <p id="ov-zh" class="ov-zh" aria-live="polite" data-testid="overlay-zh">等待英文视频音频…</p>
+          <p id="ov-en" class="ov-en hidden" data-testid="overlay-en"></p>
+        </div>
+      </div>
+
+      <!-- 3. Dedicated Fixed-Height Live-Draft Micro-Line (is_final=false renders ONLY here, never shifts or overwrites committed subtitles) -->
+      <div class="overlay-draft-bar is-empty" id="overlay-draft-bar" data-testid="overlay-draft-bar" aria-live="off">
+        <span class="ov-draft-dot" aria-hidden="true"></span>
+        <span class="ov-draft-text" id="overlay-draft-text" data-testid="overlay-draft-text"></span>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/overlay.js"></script>
+</body>
+</html>
