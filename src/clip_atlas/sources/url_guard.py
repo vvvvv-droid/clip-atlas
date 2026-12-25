@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+import ipaddress
+import logging
+import re
+import socket
+from urllib.parse import urlsplit
+
+from clip_atlas.errors import InputError
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
+MAX_CONTROL_CODEPOINT = 0x20
+NUMERIC_HOST_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*$")
+
+
+def _resolves_to_public_addresses(host: str) -> bool:
+    """True only if DNS resolves ``host`` and every address is globally routable.
+
+    Fail-closed: resolution errors, empty answers, and unparseable addresses
+    return False, so a name resolving to loopback, RFC 1918, or link-local
+    (e.g. 169.254.169.254 cloud metadata) is rejected despite looking public.
+    """
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            return False
+        if not addr.is_global:
+            return False
+    return bool(infos)
+
+
+def _is_private_host(host: str) -> bool:
+    lowered = host.lower().rstrip(".")
+    if not lowered or lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    try:
+        addr = ipaddress.ip_address(lowered)
+    except ValueError:
+        if ":" in lowered or "%" in lowered or NUMERIC_HOST_RE.fullmatch(lowered) is not None:
+            return True
+        return not _resolves_to_public_addresses(lowered)
+    return not addr.is_global
+
+
+def validate_http_url(url: str) -> str:
+    """Return the stripped URL if it is a public http(s) URL, else raise InputError.
+
+    Non-IP hostnames are DNS-resolved and rejected unless every address is
+    globally routable. Residual risk (TOCTOU / DNS rebinding): urllib/yt-dlp
+    re-resolve at connect time, so attacker DNS with a tiny TTL could swap in
+    a private address after this check; fully closing that needs connecting
+    to a pinned pre-validated address (Host/SNI preserved), which no caller
+    does today. This stops the straightforward feed/redirect SSRF.
+    """
+    candidate = url.strip()
+    if any(ord(ch) <= MAX_CONTROL_CODEPOINT for ch in candidate):
+        raise InputError(f"URL contains whitespace or control characters: {candidate!r}")
+    try:
+        parts = urlsplit(candidate)
+        host = parts.hostname or ""
+    except ValueError as exc:
+        raise InputError(f"Malformed URL: {candidate!r} ({exc})") from exc
+    if parts.scheme.lower() not in ALLOWED_URL_SCHEMES:
+        raise InputError(f"Only http:// and https:// URLs are allowed, got: {candidate!r}")
+    if _is_private_host(host):
+        raise InputError(f"URL host is empty, local, or private: {candidate!r}")
+    return candidate
+
+
+def optional_http_url(value: object) -> str | None:
+    """Return a validated public http(s) URL, or None for non-strings / forbidden URLs.
+
+    Validation resolves DNS for hostnames, so metadata URLs such as thumbnails
+    cost one lookup; that is acceptable here and keeps private targets out of
+    the rendered document.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        return validate_http_url(value)
+    except InputError:
+        logger.warning("Ignoring non-http(s) or private metadata URL: %r", value)
+        return None
