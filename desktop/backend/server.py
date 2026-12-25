@@ -36,12 +36,16 @@ from backend.atlas_bridge import (
 )
 from backend.audio_capture import list_audio_devices
 from backend.live_pipeline import LivePipelineController, SettingsStore, SSEBroadcaster
+from backend.local_mt import LocalMTManager, detect_local_servers
 from backend.runtime_manager import CudaRuntimeManager
 from backend.translator import (
     PROVIDER_PRESETS,
+    TRANSLATION_STYLES,
     SubtitleTranslator,
     TranslatorConfig,
     format_glossary_text,
+    get_preset_by_id,
+    is_localhost_url,
     parse_glossary,
 )
 
@@ -98,6 +102,11 @@ class StudioAppContext:
         self.runtime_manager = CudaRuntimeManager(
             data_dir=self.data_dir,
             broadcaster=self.broadcaster,
+        )
+        self.local_mt = LocalMTManager(
+            data_dir=self.data_dir,
+            broadcaster=self.broadcaster,
+            idle_unload_s=max(120, self.settings_store.get().idle_unload_s),
         )
         self.registry = PreviewRegistry()
         self.recent_store = RecentAtlasStore(data_dir=self.data_dir)
@@ -245,6 +254,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/models":
                 self._handle_models()
                 return
+            if path == "/api/translator/presets":
+                self._handle_translator_presets()
+                return
+            if path == "/api/translator/detect-local":
+                self._handle_translator_detect_local()
+                return
+            if path == "/api/translator/local-mt/status":
+                self._handle_local_mt_status()
+                return
             if path == "/api/settings":
                 self._handle_get_settings()
                 return
@@ -329,6 +347,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/translator/test":
                 self._handle_translator_test(payload)
+                return
+            if path == "/api/translator/local-mt/install":
+                self._handle_local_mt_install(payload)
+                return
+            if path == "/api/translator/local-mt/stop":
+                self._handle_local_mt_stop()
+                return
+            if path == "/api/live/retranslate":
+                self._handle_live_retranslate(payload)
                 return
             if path == "/api/live/start":
                 self._handle_live_start(payload)
@@ -419,6 +446,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _handle_runtime_release_memory(self) -> None:
         res = self.ctx.pipeline.release_memory()
         status_code = int(res.pop("status_code", 200 if res.get("ok") else 400))
+        if res.get("ok") and self.ctx.local_mt.is_running():
+            self.ctx.local_mt.stop()
+            res["local_mt_stopped"] = True
         self._send_json(res, status=status_code)
 
     def _handle_runtime_install_cuda(self, payload: dict[str, Any]) -> None:
@@ -459,16 +489,53 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "hf_mirror_enabled": settings.hf_mirror == "on",
                 "models": models,
                 "provider_presets": list(PROVIDER_PRESETS),
+                "translation_styles": list(TRANSLATION_STYLES),
             }
         )
 
+    def _handle_translator_presets(self) -> None:
+        self._send_json(
+            {
+                "ok": True,
+                "presets": list(PROVIDER_PRESETS),
+                "styles": list(TRANSLATION_STYLES),
+            }
+        )
+
+    def _handle_translator_detect_local(self) -> None:
+        res = detect_local_servers(local_mt_manager=self.ctx.local_mt)
+        self._send_json(res)
+
+    def _handle_local_mt_status(self) -> None:
+        self._send_json({"ok": True, **self.ctx.local_mt.get_status()})
+
+    def _handle_local_mt_install(self, payload: dict[str, Any]) -> None:
+        settings = self.ctx.settings_store.get()
+        res = self.ctx.local_mt.start_install(
+            hf_mirror=str(payload.get("hf_mirror") or settings.hf_mirror),
+            local_server_zip=str(payload.get("local_server_zip") or "").strip() or None,
+            local_model_path=str(payload.get("local_model_path") or "").strip() or None,
+            sync=bool(payload.get("sync", False)),
+        )
+        self._send_json(res, status=200 if res.get("ok") else 400)
+
+    def _handle_local_mt_stop(self) -> None:
+        res = self.ctx.local_mt.stop()
+        self._send_json(res)
+
+    def _handle_live_retranslate(self, payload: dict[str, Any]) -> None:
+        raw_ids = payload.get("segment_ids")
+        seg_ids: list[int] | None = None
+        if isinstance(raw_ids, list):
+            seg_ids = [int(x) for x in raw_ids]
+        only_unrefined = bool(payload.get("only_unrefined", False))
+        res = self.ctx.pipeline.retranslate_segments(
+            segment_ids=seg_ids, only_unrefined=only_unrefined
+        )
+        self._send_json(res, status=200 if res.get("ok") else 400)
+
     def _handle_translator_test(self, payload: dict[str, Any]) -> None:
         current = self.ctx.settings_store.get()
-        incoming_key = str(payload.get("api_key") or "").strip()
-        if not incoming_key or "••••" in incoming_key or incoming_key == "****":
-            effective_key = current.api_key
-        else:
-            effective_key = incoming_key
 
         raw_glossary = payload.get("glossary")
         if raw_glossary is None:
@@ -478,16 +545,89 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         else:
             effective_glossary = format_glossary_text(parse_glossary(raw_glossary))
 
-        cfg = TranslatorConfig(
-            mode=str(payload.get("translator_mode") or current.translator_mode).strip().lower(),
-            api_base=str(payload.get("api_base") or current.api_base).strip(),
-            api_key=effective_key,
-            api_model=str(payload.get("api_model") or current.api_model).strip(),
-            ollama_base=str(payload.get("ollama_base") or current.ollama_base).strip(),
-            ollama_model=str(payload.get("ollama_model") or current.ollama_model).strip(),
-            glossary=effective_glossary,
+        preset_id = str(payload.get("translator_preset") or "").strip().lower()
+        preset_meta = get_preset_by_id(preset_id) if preset_id else None
+
+        raw_mode = str(payload.get("translator_mode") or "").strip().lower()
+        if not raw_mode and preset_meta is not None:
+            raw_mode = str(preset_meta.get("translator_mode") or "").strip().lower()
+        mode = raw_mode or current.translator_mode
+
+        raw_base = (
+            payload.get("api_base")
+            or payload.get("api_base_url")
+            or (preset_meta.get("api_base") if preset_meta and preset_meta.get("api_base") else "")
+            or current.api_base
         )
-        sample = str(payload.get("text") or "Large language models predict the next token.").strip()
+
+        # Never inherit saved cloud API keys when testing free/ollama/passthrough/localhost!
+        incoming_key = str(payload.get("api_key") or "").strip()
+        has_explicit_key = (
+            bool(incoming_key) and "••••" not in incoming_key and incoming_key != "****"
+        )
+        if has_explicit_key:
+            effective_key = incoming_key
+        elif mode == "openai" and not is_localhost_url(str(raw_base)):
+            effective_key = current.api_key
+        else:
+            effective_key = ""
+        raw_model = (
+            payload.get("api_model")
+            or payload.get("model")
+            or (
+                preset_meta.get("api_model") if preset_meta and preset_meta.get("api_model") else ""
+            )
+            or current.api_model
+        )
+        raw_ollama_base = (
+            payload.get("ollama_base")
+            or (
+                preset_meta.get("ollama_base")
+                if preset_meta and preset_meta.get("ollama_base")
+                else ""
+            )
+            or current.ollama_base
+        )
+        raw_ollama_model = (
+            payload.get("ollama_model")
+            or (payload.get("model") if mode == "ollama" else "")
+            or (
+                preset_meta.get("ollama_model")
+                if preset_meta and preset_meta.get("ollama_model")
+                else ""
+            )
+            or current.ollama_model
+        )
+        style = str(payload.get("translation_style") or current.translation_style).strip().lower()
+        punct = (
+            str(payload.get("subtitle_punctuation") or current.subtitle_punctuation).strip().lower()
+        )
+        fallback_flag = (
+            bool(payload["fallback_to_free"])
+            if "fallback_to_free" in payload
+            else current.fallback_to_free
+        )
+
+        cfg = TranslatorConfig(
+            mode=mode,
+            api_base=str(raw_base).strip(),
+            api_key=effective_key,
+            api_model=str(raw_model).strip(),
+            ollama_base=str(raw_ollama_base).strip(),
+            ollama_model=str(raw_ollama_model).strip(),
+            glossary=effective_glossary,
+            style=style,
+            subtitle_punctuation=punct,
+            fallback_to_free=fallback_flag,
+            context_window=current.translation_context_window,
+            asr_filler_cleanup=current.asr_filler_cleanup,
+            preset=preset_id or current.translator_preset,
+        )
+        sample = str(
+            payload.get("sample_text")
+            or payload.get("text")
+            or "Honestly, once you see how attention works, it's a total no-brainer."
+        ).strip()
         res = self.ctx.pipeline.translator.test_connection(sample_text=sample, config_override=cfg)
         self._send_json(res, status=200 if res.get("ok") else 400)
 
@@ -499,6 +639,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _handle_post_settings(self, payload: dict[str, Any]) -> None:
         updated = self.ctx.settings_store.update(payload)
         self.ctx.pipeline.apply_settings(updated)
+        self.ctx.local_mt.set_idle_unload_s(updated.idle_unload_s)
         rt = self.ctx.pipeline.runtime_telemetry()
         self._send_json({"ok": True, **updated.to_public_dict(), **rt})
 
@@ -807,6 +948,10 @@ class ClipAtlasStudioServer:
             pass
         try:
             self.ctx.pipeline.close()
+        except Exception:
+            pass
+        try:
+            self.ctx.local_mt.stop()
         except Exception:
             pass
         try:

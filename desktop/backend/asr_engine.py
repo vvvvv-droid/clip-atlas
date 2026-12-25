@@ -21,7 +21,11 @@ from typing import Any
 
 import numpy as np
 
-from backend import default_data_dir, ensure_faster_whisper_av_guard, register_cuda_dll_directories
+from backend import (
+    default_data_dir,
+    ensure_faster_whisper_av_guard,
+    register_cuda_dll_directories,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -444,6 +448,66 @@ def list_available_models(cache_dir: Path | None = None) -> list[dict[str, Any]]
     return items
 
 
+def build_whisper_prompt(
+    prev_text: str | None,
+    glossary_terms: list[str] | None = None,
+    *,
+    glossary: str | list[str] | None = None,
+    max_glossary_chars: int = 120,
+    max_total_chars: int = 240,
+) -> str | None:
+    """Build a budgeted Whisper ``initial_prompt`` combining domain glossary terms & trailing context."""
+    raw_terms: list[str] = []
+    if glossary_terms:
+        raw_terms.extend(str(t) for t in glossary_terms)
+    if glossary:
+        if isinstance(glossary, str):
+            for chunk in re.split(r"[\r\n;；]+", glossary):
+                line = chunk.strip()
+                if not line or line.startswith("#"):
+                    continue
+                src = re.split(r"\s*(?:=>|->|=|:|：)\s*", line, maxsplit=1)[0].strip()
+                if src:
+                    raw_terms.append(src)
+        elif isinstance(glossary, list):
+            for item in glossary:
+                if isinstance(item, dict):
+                    src = str(item.get("en") or item.get("src") or "").strip()
+                    if src:
+                        raw_terms.append(src)
+                else:
+                    raw_terms.append(str(item))
+
+    parts: list[str] = []
+    if raw_terms:
+        picked: list[str] = []
+        used = 0
+        seen: set[str] = set()
+        for raw in raw_terms:
+            term = " ".join(str(raw).split()).strip()
+            if not term:
+                continue
+            low = term.lower()
+            if low in seen:
+                continue
+            cost = len(term) + (2 if picked else 0)
+            if used + cost > max_glossary_chars:
+                break
+            seen.add(low)
+            picked.append(term)
+            used += cost
+        if picked:
+            parts.append("Terms: " + ", ".join(picked) + ".")
+
+    prev_clean = " ".join((prev_text or "").split()).strip()
+    if prev_clean:
+        budget = max(40, max_total_chars - sum(len(p) + 1 for p in parts))
+        parts.append(prev_clean[-budget:])
+
+    combined = " ".join(parts).strip()
+    return combined or None
+
+
 def _has_repetition_hallucination(text: str) -> bool:
     """Detect Whisper decoder repetition loops (e.g. 'the the the the' or repeated clauses)."""
     raw_tokens = text.split()
@@ -864,10 +928,11 @@ class FasterWhisperASR:
         initial_prompt: str | None,
         *,
         use_inner_vad: bool = True,
+        device: str = "cpu",
     ) -> tuple[list[str], float]:
         kwargs: dict[str, Any] = {
             "language": "en",
-            "beam_size": 1,
+            "beam_size": 2 if device == "cuda" else 1,
             "vad_filter": bool(use_inner_vad),
             "condition_on_previous_text": False,
             "without_timestamps": True,
@@ -875,7 +940,7 @@ class FasterWhisperASR:
             "no_repeat_ngram_size": 3,
         }
         if initial_prompt:
-            kwargs["initial_prompt"] = initial_prompt[-160:]
+            kwargs["initial_prompt"] = initial_prompt[-240:]
 
         try:
             segments, _info = model.transcribe(audio_16k, **kwargs)
@@ -959,7 +1024,7 @@ class FasterWhisperASR:
 
         try:
             texts, max_no_speech = self._run_transcribe_once(
-                model, arr, initial_prompt, use_inner_vad=use_inner_vad
+                model, arr, initial_prompt, use_inner_vad=use_inner_vad, device=device
             )
         except Exception as exc:
             if device == "cuda":
@@ -981,7 +1046,7 @@ class FasterWhisperASR:
                     device = "cpu"
                     compute_type = "int8"
                 texts, max_no_speech = self._run_transcribe_once(
-                    model, arr, initial_prompt, use_inner_vad=use_inner_vad
+                    model, arr, initial_prompt, use_inner_vad=use_inner_vad, device="cpu"
                 )
             else:
                 raise
@@ -1009,6 +1074,7 @@ __all__ = [
     "ASRResult",
     "FasterWhisperASR",
     "GPUInfo",
+    "build_whisper_prompt",
     "detect_gpu_info",
     "filter_whisper_hallucination",
     "is_model_cached",

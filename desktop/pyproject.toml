@@ -1,11 +1,11 @@
-﻿[build-system]
+[build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
 name = "clip-atlas-desktop"
 version = "0.3.0"
-description = "ClipAtlas Studio 鈥?Windows 11 lightweight real-time EN->ZH floating subtitle translator & interactive video atlas builder."
+description = "ClipAtlas Studio — Windows 11 lightweight real-time EN->ZH floating subtitle translator & interactive video atlas builder."
 requires-python = ">=3.11"
 dependencies = [
     "clip-atlas>=0.1.0",

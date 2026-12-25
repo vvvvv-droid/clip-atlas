@@ -256,8 +256,11 @@
       if (found) {
         const target = found.cue;
         const hadZh = Boolean(target.zh);
+        const wasRefined = Boolean(target.refined);
+        const incomingRefined = Boolean(seg.refined);
         if (zh) target.zh = zh;
         if (en) target.en = en;
+        if (incomingRefined) target.refined = true;
         if (Number(seg.reading_ms) > 0) {
           target.reading_ms = Number(seg.reading_ms);
         } else if (zh) {
@@ -267,10 +270,9 @@
 
         // If the currently visible sentence just received its Chinese translation for the first time,
         // anchor its reading dwell timer from now so the user gets full reading time for the Chinese text!
-        if (
-          found.list === "history" &&
-          found.index === this.history.length - 1
-        ) {
+        const isCurrentLive =
+          found.list === "history" && found.index === this.history.length - 1;
+        if (isCurrentLive) {
           if (!hadZh && Boolean(target.zh)) {
             target.shownAt = performance.now();
             this.scheduleNext();
@@ -285,6 +287,11 @@
           }
         }
         this._onChange(false);
+        if (isCurrentLive && !wasRefined && incomingRefined && dom.zh) {
+          dom.zh.classList.remove("ov-refined-glow");
+          void dom.zh.offsetWidth;
+          dom.zh.classList.add("ov-refined-glow");
+        }
         return;
       }
 

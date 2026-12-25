@@ -13,22 +13,124 @@
   };
   const PACE_ORDER = ["brisk", "balanced", "relaxed"];
   const SUBTITLE_EXTS = new Set([".vtt", ".srt", ".ass"]);
+  const STYLE_META = {
+    colloquial: {
+      id: "colloquial",
+      label: "口语字幕",
+      hint: "地道中文影视口语，重构英文语序、自然化习语，彻底告别生硬直译。",
+    },
+    tech_podcast: {
+      id: "tech_podcast",
+      label: "科技播客",
+      hint: "保留主流英文技术术语（Transformer / PyTorch / KV Cache），轻松科普讲解语气。",
+    },
+    academic: {
+      id: "academic",
+      label: "学术严谨",
+      hint: "忠实传达学术概念与逻辑关系，术语准确、用词克制严谨。",
+    },
+    concise: {
+      id: "concise",
+      label: "极简快读",
+      hint: "适合高语速英文视频，凝练字幕字数（约 16–22 字），一眼扫清重点。",
+    },
+  };
   const DEFAULT_PRESETS = {
-    free: { translator_mode: "free" },
+    free: {
+      id: "free",
+      label: "免配置直译",
+      translator_mode: "free",
+      api_base: "",
+      api_model: "",
+      needs_key: false,
+    },
     deepseek: {
+      id: "deepseek",
+      label: "DeepSeek",
       translator_mode: "openai",
       api_base: "https://api.deepseek.com/v1",
       api_model: "deepseek-chat",
+      needs_key: true,
+    },
+    siliconflow: {
+      id: "siliconflow",
+      label: "SiliconFlow",
+      translator_mode: "openai",
+      api_base: "https://api.siliconflow.cn/v1",
+      api_model: "tencent/Hunyuan-MT-7B",
+      needs_key: true,
+    },
+    qwen_mt: {
+      id: "qwen_mt",
+      label: "通义 Qwen-MT",
+      translator_mode: "openai",
+      api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      api_model: "qwen-mt-flash",
+      needs_key: true,
+    },
+    qwen: {
+      id: "qwen",
+      label: "通义千问",
+      translator_mode: "openai",
+      api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      api_model: "qwen-turbo-latest",
+      needs_key: true,
+    },
+    gemini: {
+      id: "gemini",
+      label: "Gemini",
+      translator_mode: "openai",
+      api_base: "https://generativelanguage.googleapis.com/v1beta/openai",
+      api_model: "gemini-2.0-flash",
+      needs_key: true,
+    },
+    groq: {
+      id: "groq",
+      label: "Groq",
+      translator_mode: "openai",
+      api_base: "https://api.groq.com/openai/v1",
+      api_model: "llama-3.3-70b-versatile",
+      needs_key: true,
+    },
+    openrouter: {
+      id: "openrouter",
+      label: "OpenRouter",
+      translator_mode: "openai",
+      api_base: "https://openrouter.ai/api/v1",
+      api_model: "deepseek/deepseek-chat-v3-0324",
+      needs_key: true,
     },
     openai: {
+      id: "openai",
+      label: "OpenAI",
       translator_mode: "openai",
       api_base: "https://api.openai.com/v1",
       api_model: "gpt-4o-mini",
+      needs_key: true,
     },
     ollama: {
+      id: "ollama",
+      label: "本地 Ollama",
       translator_mode: "ollama",
       ollama_base: "http://127.0.0.1:11434",
-      ollama_model: "qwen2.5:7b",
+      ollama_model: "qwen3:4b",
+      needs_key: false,
+    },
+    local_mt: {
+      id: "local_mt",
+      label: "本地 HY-MT1.5",
+      translator_mode: "openai",
+      api_base: "http://127.0.0.1:18181/v1",
+      api_model: "HY-MT1.5-1.8B",
+      needs_key: false,
+    },
+    custom: {
+      id: "custom",
+      label: "自定义 API",
+      translator_mode: "openai",
+      api_base: "",
+      api_model: "",
+      needs_key: true,
     },
   };
 
@@ -118,18 +220,46 @@
     // Models & Presets
     modelsMap: Object.assign({}, DEFAULT_MODEL_META),
     presetsMap: Object.assign({}, DEFAULT_PRESETS),
+    stylesMap: Object.assign({}, STYLE_META),
+
+    // Local Offline AI & Managed HY-MT1.5 State
+    detectedLocalServers: [],
+    localMt: {
+      installed: false,
+      running: false,
+      downloading: false,
+      progress: 0,
+      stage: "idle",
+      base_url: "http://127.0.0.1:18181/v1",
+      model_id: "HY-MT1.5-1.8B",
+      model_name: "HY-MT1.5-1.8B",
+      size_gb: 1.13,
+      vram_gb: 1.8,
+      gpu_backend: "vulkan",
+      error: "",
+      message: "",
+    },
+    localMtPollTimer: null,
+    retranslatingAll: false,
 
     // Settings
     settings: {
       asr_model: "base.en",
       device_mode: "auto",
       translator_mode: "free",
+      translator_preset: "free",
       api_base: "https://api.openai.com/v1",
       api_key_set: false,
       api_key_masked: "",
       api_model: "gpt-4o-mini",
       ollama_base: "http://127.0.0.1:11434",
-      ollama_model: "qwen2.5:7b",
+      ollama_model: "qwen3:4b",
+      translation_style: "colloquial",
+      translation_context_window: 5,
+      two_pass_refine: true,
+      fallback_to_free: true,
+      subtitle_punctuation: "clean",
+      asr_filler_cleanup: true,
       chunk_seconds: 2.4,
       subtitle_mode: "fast",
       reading_pace: "brisk",
@@ -150,6 +280,8 @@
     drawerReadingPace: "brisk",
     drawerSubtitleMode: "fast",
     drawerTranslatorMode: "free",
+    drawerTranslatorPreset: "free",
+    drawerTranslationStyle: "colloquial",
     clearApiKeyPending: false,
     selectedSubtitlePaths: [],
     lastLiveExport: null,
@@ -196,6 +328,7 @@
     deviceSelect: document.getElementById("device-select"),
     refreshDevicesBtn: document.getElementById("refresh-devices-btn"),
     translatorSelect: document.getElementById("translator-select"),
+    styleSelect: document.getElementById("style-select"),
 
     // Feed Header & Stream
     segmentCount: document.getElementById("segment-count"),
@@ -217,6 +350,8 @@
     liveExportFolderBtn: document.getElementById("live-export-folder-btn"),
     liveFooter: document.getElementById("live-footer"),
     exportAtlasBtn: document.getElementById("export-atlas-btn"),
+    retranslateAllBtn: document.getElementById("retranslate-all-btn"),
+    retranslateAllLabel: document.getElementById("retranslate-all-label"),
     exportSrtBtn: document.getElementById("export-srt-btn"),
     exportMdBtn: document.getElementById("export-md-btn"),
     copySubtitlesBtn: document.getElementById("copy-subtitles-btn"),
@@ -272,6 +407,11 @@
     setHwHint: document.getElementById("set-hw-hint"),
     setHfMirror: document.getElementById("set-hf-mirror"),
     presetPills: document.getElementById("preset-pills"),
+    openaiFieldsGroup: document.getElementById("openai-fields-group"),
+    ollamaFieldsGroup: document.getElementById("ollama-fields-group"),
+    apiKeyField: document.getElementById("api-key-field"),
+    noKeyBanner: document.getElementById("no-key-banner"),
+    noKeyBannerText: document.getElementById("no-key-banner-text"),
     setApiBase: document.getElementById("set-api-base"),
     setApiModel: document.getElementById("set-api-model"),
     setApiKey: document.getElementById("set-api-key"),
@@ -279,6 +419,31 @@
     toggleKeyVis: document.getElementById("toggle-key-vis"),
     setOllamaBase: document.getElementById("set-ollama-base"),
     setOllamaModel: document.getElementById("set-ollama-model"),
+    testTranslatorBtn: document.getElementById("test-translator-btn"),
+    testTranslatorLabel: document.getElementById("test-translator-label"),
+    translatorTestResult: document.getElementById("translator-test-result"),
+    testResultBadge: document.getElementById("test-result-badge"),
+    testResultMeta: document.getElementById("test-result-meta"),
+    testResultZh: document.getElementById("test-result-zh"),
+    testResultEn: document.getElementById("test-result-en"),
+    localAiCard: document.getElementById("local-ai-card"),
+    detectLocalBtn: document.getElementById("detect-local-btn"),
+    localServersList: document.getElementById("local-servers-list"),
+    localMtStatusBadge: document.getElementById("local-mt-status-badge"),
+    localMtStatusDesc: document.getElementById("local-mt-status-desc"),
+    localMtInstallBtn: document.getElementById("local-mt-install-btn"),
+    localMtStopBtn: document.getElementById("local-mt-stop-btn"),
+    localMtProgressWrap: document.getElementById("local-mt-progress-wrap"),
+    localMtProgressText: document.getElementById("local-mt-progress-text"),
+    localMtProgressPct: document.getElementById("local-mt-progress-pct"),
+    localMtProgressFill: document.getElementById("local-mt-progress-fill"),
+    setTranslationStyle: document.getElementById("set-translation-style"),
+    translationStyleHint: document.getElementById("translation-style-hint"),
+    setContextWindow: document.getElementById("set-context-window"),
+    setTwoPassRefine: document.getElementById("set-two-pass-refine"),
+    setSubtitlePunctuation: document.getElementById("set-subtitle-punctuation"),
+    setAsrFillerCleanup: document.getElementById("set-asr-filler-cleanup"),
+    setFallbackToFree: document.getElementById("set-fallback-to-free"),
     setGlossary: document.getElementById("set-glossary"),
     setOverlayWidth: document.getElementById("set-overlay-width"),
     setOverlayLines: document.getElementById("set-overlay-lines"),
@@ -1045,7 +1210,10 @@
       zhEl.className = "sub-zh";
       zhEl.textContent = zhDisplay;
       if (!isDraft) {
-        zhEl.title = "双击快速校对译文";
+        const providerHint = seg.translation_provider || seg.provider || "";
+        zhEl.title = seg.refined
+          ? "双击快速校对译文 · 上下文已润色" + (providerHint ? " (" + providerHint + ")" : "")
+          : "双击快速校对译文";
         zhEl.addEventListener("dblclick", function () {
           startInlineEdit(seg.id);
         });
@@ -1065,6 +1233,12 @@
         const tag = document.createElement("span");
         tag.className = "sub-meta-tag is-edited";
         tag.textContent = "已校对";
+        zhEl.appendChild(tag);
+      } else if (seg.refined) {
+        const tag = document.createElement("span");
+        tag.className = "sub-meta-tag is-refined";
+        tag.setAttribute("data-testid", "cue-refined-tag");
+        tag.textContent = "已润色";
         zhEl.appendChild(tag);
       }
 
@@ -1169,11 +1343,13 @@
 
     const exists = state.segments.has(key);
     const prev = state.segments.get(key) || {};
+    const wasRefined = Boolean(prev.refined);
     const merged = Object.assign({}, prev, seg);
     if (!incomingIsDraft) {
       merged.is_final = true;
       merged.is_draft_only = false;
     }
+    const newlyRefined = Boolean(merged.refined) && !wasRefined && exists && !merged.edited;
     state.segments.set(key, merged);
 
     // Update live telemetry from finalized subtitle events
@@ -1193,6 +1369,10 @@
 
     const existingEl = dom.liveFeed.querySelector('[data-seg-id="' + key + '"]');
     if (existingEl) {
+      newNode.classList.add("no-enter-anim");
+      if (newlyRefined) {
+        newNode.classList.add("is-just-refined");
+      }
       existingEl.replaceWith(newNode);
     } else {
       if (!exists) {
@@ -1232,7 +1412,82 @@
     }
   }
 
-  // ---------- Models & Presets Hydration ----------
+  // ---------- Models, Translation Presets, Style & Local AI Helpers ----------
+  function isLocalhostUrl(rawUrl) {
+    const cleaned = String(rawUrl || "").trim();
+    if (!cleaned) return false;
+    return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(cleaned);
+  }
+
+  function inferPresetId(mode, apiBase, apiModel) {
+    const m = String(mode || "free").trim().toLowerCase();
+    if (m === "free" || m === "passthrough") return "free";
+    if (m === "ollama") return "ollama";
+    const base = String(apiBase || "").trim().toLowerCase();
+    const model = String(apiModel || "").trim().toLowerCase();
+    if (base.indexOf("127.0.0.1:18181") !== -1 || base.indexOf("localhost:18181") !== -1 || model.indexOf("hy-mt") !== -1) {
+      return "local_mt";
+    }
+    if (base.indexOf("deepseek.com") !== -1) return "deepseek";
+    if (base.indexOf("siliconflow") !== -1) return "siliconflow";
+    if (base.indexOf("dashscope") !== -1) {
+      return model.indexOf("qwen-mt") === 0 ? "qwen_mt" : "qwen";
+    }
+    if (base.indexOf("generativelanguage.googleapis.com") !== -1) return "gemini";
+    if (base.indexOf("api.groq.com") !== -1) return "groq";
+    if (base.indexOf("openrouter.ai") !== -1) return "openrouter";
+    if (base.indexOf("api.openai.com") !== -1) return "openai";
+    return "custom";
+  }
+
+  function updateTranslationFormVisibility() {
+    const mode = state.drawerTranslatorMode || dom.translatorSelect.value || "free";
+    const preset = state.drawerTranslatorPreset || inferPresetId(mode, dom.setApiBase.value, dom.setApiModel.value);
+    const apiBase = (dom.setApiBase && dom.setApiBase.value) || "";
+    const isLocalEndpoint = preset === "local_mt" || isLocalhostUrl(apiBase);
+
+    if (dom.openaiFieldsGroup) {
+      dom.openaiFieldsGroup.classList.toggle("hidden", mode !== "openai");
+    }
+    if (dom.ollamaFieldsGroup) {
+      dom.ollamaFieldsGroup.classList.toggle("hidden", mode !== "ollama");
+    }
+
+    const needsKey = mode === "openai" && !isLocalEndpoint;
+    if (dom.apiKeyField) {
+      dom.apiKeyField.classList.toggle("hidden", !needsKey);
+    }
+
+    if (dom.noKeyBanner && dom.noKeyBannerText) {
+      dom.noKeyBanner.classList.toggle("hidden", needsKey);
+      if (!needsKey) {
+        if (mode === "free") {
+          dom.noKeyBannerText.textContent = "免配置增强直译模式：无需 API Key，已内置术语保护与口语标点清理。";
+        } else if (mode === "passthrough") {
+          dom.noKeyBannerText.textContent = "仅输出英文字幕，不发起任何翻译网络请求。";
+        } else if (mode === "ollama") {
+          dom.noKeyBannerText.textContent = "本地 Ollama 离线推理，无需 API Key，支持 Qwen3 / HY-MT 等模型。";
+        } else {
+          dom.noKeyBannerText.textContent = "本机 OpenAI 兼容服务（无需 API Key），支持本地 HY-MT1.5 / LM Studio / llama-server。";
+        }
+      }
+    }
+  }
+
+  function setDrawerTranslationStyleUI(styleKey) {
+    const key = state.stylesMap[styleKey] ? styleKey : "colloquial";
+    state.drawerTranslationStyle = key;
+    if (dom.setTranslationStyle) {
+      const btns = dom.setTranslationStyle.querySelectorAll(".seg-opt");
+      for (let i = 0; i < btns.length; i += 1) {
+        btns[i].classList.toggle("is-active", btns[i].dataset.style === key);
+      }
+    }
+    if (dom.translationStyleHint && state.stylesMap[key]) {
+      dom.translationStyleHint.textContent = state.stylesMap[key].hint || state.stylesMap[key].description || "";
+    }
+  }
+
   function renderSelectedModelInfo() {
     const selectedId = dom.setAsrModel.value || state.settings.asr_model || "base.en";
     const meta = state.modelsMap[selectedId] || DEFAULT_MODEL_META[selectedId];
@@ -1249,27 +1504,437 @@
 
   function highlightActivePreset() {
     const mode = state.drawerTranslatorMode || dom.translatorSelect.value || "free";
-    const apiBase = (dom.setApiBase.value || "").toLowerCase();
-    let activeKey = mode;
-    if (mode === "openai") {
-      activeKey = apiBase.indexOf("deepseek") !== -1 ? "deepseek" : "openai";
+    let activeKey = state.drawerTranslatorPreset;
+    if (!activeKey || !state.presetsMap[activeKey]) {
+      activeKey = inferPresetId(mode, dom.setApiBase.value, dom.setApiModel.value);
+    } else if (activeKey !== "custom") {
+      const p = state.presetsMap[activeKey];
+      if (p && p.translator_mode && p.translator_mode !== mode) {
+        activeKey = inferPresetId(mode, dom.setApiBase.value, dom.setApiModel.value);
+      }
     }
+    state.drawerTranslatorPreset = activeKey;
     const btns = dom.presetPills.querySelectorAll(".preset-pill");
     for (let i = 0; i < btns.length; i += 1) {
       btns[i].classList.toggle("is-active", btns[i].dataset.preset === activeKey);
     }
+    updateTranslationFormVisibility();
   }
 
   function applyTranslationPreset(presetKey) {
     const preset = state.presetsMap[presetKey] || DEFAULT_PRESETS[presetKey];
     if (!preset) return;
-    state.drawerTranslatorMode = preset.translator_mode || "free";
+    state.drawerTranslatorPreset = presetKey;
+    state.drawerTranslatorMode = preset.translator_mode || preset.mode || "free";
     dom.translatorSelect.value = state.drawerTranslatorMode;
-    if (preset.api_base) dom.setApiBase.value = preset.api_base;
-    if (preset.api_model) dom.setApiModel.value = preset.api_model;
-    if (preset.ollama_base) dom.setOllamaBase.value = preset.ollama_base;
-    if (preset.ollama_model) dom.setOllamaModel.value = preset.ollama_model;
+    const baseVal = preset.api_base !== undefined ? preset.api_base : preset.api_base_url;
+    const modelVal = preset.api_model !== undefined ? preset.api_model : preset.model;
+    if (presetKey !== "custom") {
+      if (baseVal) dom.setApiBase.value = baseVal;
+      if (modelVal) dom.setApiModel.value = modelVal;
+      if (preset.ollama_base) dom.setOllamaBase.value = preset.ollama_base;
+      if (preset.ollama_model) dom.setOllamaModel.value = preset.ollama_model;
+    }
+    if (dom.translatorTestResult) {
+      dom.translatorTestResult.classList.add("hidden");
+    }
     highlightActivePreset();
+  }
+
+  async function loadPresets() {
+    try {
+      const data = await apiFetch("/api/translator/presets");
+      if (Array.isArray(data.presets)) {
+        for (let i = 0; i < data.presets.length; i += 1) {
+          const p = data.presets[i];
+          if (p && p.id) {
+            state.presetsMap[p.id] = Object.assign({}, DEFAULT_PRESETS[p.id] || {}, p);
+          }
+        }
+      }
+      if (Array.isArray(data.styles)) {
+        for (let j = 0; j < data.styles.length; j += 1) {
+          const st = data.styles[j];
+          if (st && st.id) {
+            state.stylesMap[st.id] = Object.assign({}, STYLE_META[st.id] || {}, st, {
+              hint: st.description || st.hint || (STYLE_META[st.id] ? STYLE_META[st.id].hint : ""),
+            });
+          }
+        }
+      }
+      setDrawerTranslationStyleUI(state.drawerTranslationStyle);
+    } catch (_err) {
+      // Built-in defaults stay active gracefully
+    }
+  }
+
+  // ---------- Live Translator Connection Test ----------
+  function renderTestResult(res) {
+    if (!dom.translatorTestResult) return;
+    dom.translatorTestResult.classList.remove("hidden", "is-ok", "is-err");
+    if (res && res.ok) {
+      dom.translatorTestResult.classList.add("is-ok");
+      const latency = res.latency_ms !== undefined ? res.latency_ms : res.elapsed_ms;
+      const msStr = typeof latency === "number" ? String(Math.round(latency)) + "ms" : "";
+      const providerStr = res.provider || state.drawerTranslatorMode || "free";
+      dom.testResultBadge.textContent = res.fallback_used ? "已回退免配置" : "连接成功";
+      const metaParts = [providerStr];
+      if (res.model && res.model !== providerStr) metaParts.push(res.model);
+      if (msStr) metaParts.push(msStr);
+      dom.testResultMeta.textContent = metaParts.join(" · ");
+      dom.testResultZh.textContent = res.zh || "(空译文)";
+      dom.testResultEn.textContent = res.en ? "原文: " + res.en : "";
+    } else {
+      dom.translatorTestResult.classList.add("is-err");
+      dom.testResultBadge.textContent = "连接失败";
+      const latency = res && (res.latency_ms !== undefined ? res.latency_ms : res.elapsed_ms);
+      dom.testResultMeta.textContent = typeof latency === "number" ? String(Math.round(latency)) + "ms" : "";
+      dom.testResultZh.textContent = (res && res.error) || "翻译引擎无响应，请检查地址、模型名或 API Key";
+      dom.testResultEn.textContent = "";
+    }
+  }
+
+  async function testTranslatorConnection() {
+    if (!dom.testTranslatorBtn) return;
+    dom.testTranslatorBtn.disabled = true;
+    if (dom.testTranslatorLabel) dom.testTranslatorLabel.textContent = "测试中…";
+
+    const mode = state.drawerTranslatorMode || dom.translatorSelect.value || "free";
+    const apiBase = dom.setApiBase.value.trim();
+    const apiModel = dom.setApiModel.value.trim();
+    const ollamaBase = dom.setOllamaBase.value.trim();
+    const ollamaModel = dom.setOllamaModel.value.trim();
+    const modelForMode = mode === "ollama" ? ollamaModel : apiModel;
+    const baseForMode = mode === "ollama" ? ollamaBase : apiBase;
+
+    const body = {
+      translator_mode: mode,
+      translator_preset: state.drawerTranslatorPreset,
+      api_base: apiBase,
+      api_base_url: baseForMode,
+      api_model: apiModel,
+      model: modelForMode,
+      ollama_base: ollamaBase,
+      ollama_model: ollamaModel,
+      translation_style: state.drawerTranslationStyle,
+      subtitle_punctuation:
+        dom.setSubtitlePunctuation && !dom.setSubtitlePunctuation.checked ? "standard" : "clean",
+      glossary: dom.setGlossary ? dom.setGlossary.value : "",
+    };
+    const rawKey = dom.setApiKey ? dom.setApiKey.value.trim() : "";
+    if (rawKey && rawKey.indexOf("••••") === -1 && rawKey !== "****") {
+      body.api_key = rawKey;
+    }
+
+    try {
+      const resp = await fetch("/api/translator/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      let data = null;
+      try {
+        data = await resp.json();
+      } catch (_e) {
+        data = { ok: false, error: "测试接口响应解析失败 (" + resp.status + ")" };
+      }
+      renderTestResult(data);
+    } catch (err) {
+      renderTestResult({ ok: false, error: err.message || "网络异常" });
+    } finally {
+      dom.testTranslatorBtn.disabled = false;
+      if (dom.testTranslatorLabel) dom.testTranslatorLabel.textContent = "测试连接";
+    }
+  }
+
+  // ---------- Local AI Auto-Discovery & Managed HY-MT1.5 Controls ----------
+  function stopLocalMtPolling() {
+    if (state.localMtPollTimer) {
+      window.clearInterval(state.localMtPollTimer);
+      state.localMtPollTimer = null;
+    }
+  }
+
+  function ensureLocalMtPolling() {
+    if (state.localMtPollTimer) return;
+    state.localMtPollTimer = window.setInterval(function () {
+      if (!state.localMt.downloading) {
+        stopLocalMtPolling();
+        return;
+      }
+      loadLocalMtStatus();
+    }, 1200);
+  }
+
+  function applyLocalMtStatus(data) {
+    if (!data || typeof data !== "object") return;
+    Object.assign(state.localMt, data);
+    if (typeof data.percent === "number" && data.progress === undefined) {
+      state.localMt.progress = data.percent;
+    }
+    if (state.localMt.downloading) {
+      ensureLocalMtPolling();
+    } else {
+      stopLocalMtPolling();
+    }
+    renderLocalMtCard();
+  }
+
+  function renderLocalMtCard() {
+    if (!dom.localAiCard) return;
+    const lm = state.localMt;
+    const isDownloading = Boolean(lm.downloading);
+    const isRunning = Boolean(lm.running);
+    const isInstalled = Boolean(lm.installed);
+
+    if (dom.localMtStatusBadge) {
+      dom.localMtStatusBadge.classList.remove("is-running", "is-installed");
+      if (isDownloading) {
+        dom.localMtStatusBadge.textContent = "部署中";
+      } else if (isRunning) {
+        dom.localMtStatusBadge.textContent = "运行中 · " + (lm.gpu_backend || "本地").toUpperCase();
+        dom.localMtStatusBadge.classList.add("is-running");
+      } else if (isInstalled) {
+        dom.localMtStatusBadge.textContent = "已部署 (待机)";
+        dom.localMtStatusBadge.classList.add("is-installed");
+      } else {
+        dom.localMtStatusBadge.textContent = "未部署";
+      }
+    }
+
+    if (dom.localMtStatusDesc) {
+      if (lm.error && !isDownloading && !isRunning) {
+        dom.localMtStatusDesc.textContent = "本地 HY-MT1.5 提示：" + lm.error;
+      } else if (isRunning) {
+        dom.localMtStatusDesc.textContent =
+          "本地 " + (lm.model_name || "HY-MT1.5-1.8B") + " 已就绪（" + (lm.base_url || "http://127.0.0.1:18181/v1") + "），零外网延迟、零 API 费用。";
+      } else if (isInstalled) {
+        dom.localMtStatusDesc.textContent =
+          "已缓存 " + (lm.model_name || "HY-MT1.5-1.8B") + "（~" + String(lm.size_gb || 1.13) + " GB），点击即可启动本地加速翻译。";
+      } else {
+        dom.localMtStatusDesc.textContent =
+          "可自动发现本机 Ollama / LM Studio / llama-server，或按需一键部署腾讯 HY-MT1.5-1.8B（~1.1 GB，Vulkan 显卡加速，离线媲美云端）。";
+      }
+    }
+
+    if (dom.localMtInstallBtn) {
+      if (isDownloading) {
+        dom.localMtInstallBtn.disabled = true;
+        dom.localMtInstallBtn.textContent = "正在部署本地 HY-MT1.5…";
+      } else if (isRunning) {
+        dom.localMtInstallBtn.disabled = false;
+        dom.localMtInstallBtn.textContent = "切换使用本地 HY-MT1.5";
+      } else if (isInstalled) {
+        dom.localMtInstallBtn.disabled = false;
+        dom.localMtInstallBtn.textContent = "启动本地 HY-MT1.5";
+      } else {
+        dom.localMtInstallBtn.disabled = false;
+        dom.localMtInstallBtn.textContent = "一键部署本地 HY-MT1.5 (1.1GB)";
+      }
+    }
+
+    if (dom.localMtStopBtn) {
+      dom.localMtStopBtn.classList.toggle("hidden", !isRunning);
+      dom.localMtStopBtn.disabled = isDownloading;
+    }
+
+    if (dom.localMtProgressWrap) {
+      dom.localMtProgressWrap.classList.toggle("hidden", !isDownloading);
+      if (isDownloading) {
+        const rawPct = Number(lm.progress) || 0;
+        const pct = rawPct <= 1 && rawPct > 0 ? Math.round(rawPct * 100) : Math.max(0, Math.min(100, Math.round(rawPct)));
+        dom.localMtProgressPct.textContent = String(pct) + "%";
+        dom.localMtProgressFill.style.width = String(pct) + "%";
+        dom.localMtProgressText.textContent = lm.message || lm.stage || "正在下载并启动本地 HY-MT1.5…";
+      }
+    }
+  }
+
+  async function loadLocalMtStatus() {
+    try {
+      const data = await apiFetch("/api/translator/local-mt/status");
+      applyLocalMtStatus(data);
+    } catch (_err) {
+      renderLocalMtCard();
+    }
+  }
+
+  function renderDetectedLocalServers(servers) {
+    if (!dom.localServersList) return;
+    while (dom.localServersList.firstChild) {
+      dom.localServersList.removeChild(dom.localServersList.firstChild);
+    }
+
+    if (!Array.isArray(servers) || servers.length === 0) {
+      dom.localServersList.classList.remove("hidden");
+      const empty = document.createElement("div");
+      empty.className = "field-hint";
+      empty.textContent = "未发现运行中的 Ollama / LM Studio / llama-server；可点击下方一键部署内置 HY-MT1.5。";
+      dom.localServersList.appendChild(empty);
+      return;
+    }
+
+    dom.localServersList.classList.remove("hidden");
+    for (let i = 0; i < servers.length; i += 1) {
+      const srv = servers[i];
+      const group = document.createElement("div");
+      group.className = "local-server-group";
+
+      const hdr = document.createElement("div");
+      hdr.className = "local-server-header";
+      const titleSpan = document.createElement("span");
+      titleSpan.textContent = (srv.label || srv.kind || "本地服务") + " · " + (srv.base_url || "");
+      const latSpan = document.createElement("span");
+      latSpan.className = "local-server-latency";
+      latSpan.textContent = typeof srv.latency_ms === "number" ? String(Math.round(srv.latency_ms)) + "ms" : "在线";
+      hdr.appendChild(titleSpan);
+      hdr.appendChild(latSpan);
+      group.appendChild(hdr);
+
+      const chipsWrap = document.createElement("div");
+      chipsWrap.className = "local-model-chips";
+      const models = Array.isArray(srv.models) && srv.models.length > 0
+        ? srv.models
+        : (srv.recommended_model ? [srv.recommended_model] : []);
+
+      if (models.length === 0) {
+        const note = document.createElement("span");
+        note.className = "field-hint";
+        note.textContent = "服务已启动但暂无已加载模型";
+        chipsWrap.appendChild(note);
+      } else {
+        for (let m = 0; m < models.length; m += 1) {
+          const modelName = String(models[m]);
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className =
+            "local-model-chip" + (modelName === srv.recommended_model ? " is-recommended" : "");
+          chip.textContent = modelName;
+          chip.setAttribute("data-testid", "local-model-chip");
+          chip.addEventListener("click", (function (serverObj, chosenModel) {
+            return function () {
+              const targetMode = serverObj.mode === "ollama" ? "ollama" : "openai";
+              state.drawerTranslatorMode = targetMode;
+              dom.translatorSelect.value = targetMode;
+              if (targetMode === "ollama") {
+                state.drawerTranslatorPreset = "ollama";
+                dom.setOllamaBase.value = serverObj.base_url || "http://127.0.0.1:11434";
+                dom.setOllamaModel.value = chosenModel;
+              } else {
+                state.drawerTranslatorPreset =
+                  inferPresetId("openai", serverObj.base_url, chosenModel) || "custom";
+                dom.setApiBase.value = serverObj.base_url || "http://127.0.0.1:18181/v1";
+                dom.setApiModel.value = chosenModel;
+              }
+              highlightActivePreset();
+              showSnackbar("已选用本地模型: " + chosenModel);
+            };
+          })(srv, modelName));
+          chipsWrap.appendChild(chip);
+        }
+      }
+      group.appendChild(chipsWrap);
+      dom.localServersList.appendChild(group);
+    }
+  }
+
+  async function detectLocalAiServers() {
+    if (!dom.detectLocalBtn) return;
+    dom.detectLocalBtn.disabled = true;
+    dom.detectLocalBtn.textContent = "扫描中…";
+    try {
+      const data = await apiFetch("/api/translator/detect-local");
+      const servers = Array.isArray(data.servers) ? data.servers : [];
+      state.detectedLocalServers = servers;
+      renderDetectedLocalServers(servers);
+      if (data.managed_local_mt) {
+        applyLocalMtStatus(data.managed_local_mt);
+      }
+      showSnackbar(servers.length > 0 ? "发现 " + servers.length + " 个本地 AI 服务" : "未检测到运行中的本地 AI 服务");
+    } catch (err) {
+      showSnackbar("扫描本地服务失败: " + err.message);
+    } finally {
+      dom.detectLocalBtn.disabled = false;
+      dom.detectLocalBtn.textContent = "扫描本地 AI";
+    }
+  }
+
+  async function installOrUseLocalMt() {
+    if (state.localMt.downloading) return;
+    if (state.localMt.running) {
+      applyTranslationPreset("local_mt");
+      if (state.localMt.base_url) dom.setApiBase.value = state.localMt.base_url;
+      if (state.localMt.model_id) dom.setApiModel.value = state.localMt.model_id;
+      highlightActivePreset();
+      showSnackbar("已切换至本地 HY-MT1.5，点击「保存设置」即可生效");
+      return;
+    }
+
+    if (dom.localMtInstallBtn) dom.localMtInstallBtn.disabled = true;
+    applyLocalMtStatus({ downloading: true, progress: 0.02, stage: "正在准备下载并启动本地 HY-MT1.5…", error: "" });
+    try {
+      const res = await apiFetch("/api/translator/local-mt/install", {
+        method: "POST",
+        body: {},
+      });
+      if (res && res.status) {
+        applyLocalMtStatus(res.status);
+      }
+      if (state.localMt.running) {
+        applyTranslationPreset("local_mt");
+        showSnackbar("本地 HY-MT1.5 翻译引擎已就绪");
+      } else {
+        showSnackbar("已开始后台部署本地 HY-MT1.5 引擎");
+      }
+    } catch (err) {
+      applyLocalMtStatus({ downloading: false, error: err.message || "部署失败" });
+      showSnackbar("本地 HY-MT1.5 部署失败: " + err.message);
+    }
+  }
+
+  async function stopLocalMt() {
+    if (!dom.localMtStopBtn) return;
+    dom.localMtStopBtn.disabled = true;
+    try {
+      const res = await apiFetch("/api/translator/local-mt/stop", {
+        method: "POST",
+        body: {},
+      });
+      if (res && res.status) {
+        applyLocalMtStatus(res.status);
+      } else {
+        applyLocalMtStatus({ running: false, downloading: false });
+      }
+      showSnackbar("已停止本地 HY-MT1.5 并释放显存");
+      loadRuntimeStatus();
+    } catch (err) {
+      showSnackbar("停止本地引擎失败: " + err.message);
+    } finally {
+      renderLocalMtCard();
+    }
+  }
+
+  async function retranslateAllSubtitles() {
+    if (state.retranslatingAll || state.segmentOrder.length === 0) return;
+    state.retranslatingAll = true;
+    if (dom.retranslateAllBtn) dom.retranslateAllBtn.disabled = true;
+    if (dom.retranslateAllLabel) dom.retranslateAllLabel.textContent = "润色中…";
+    try {
+      const res = await apiFetch("/api/live/retranslate", {
+        method: "POST",
+        body: { only_unrefined: false },
+      });
+      const updated = Number(res.updated) || 0;
+      const skipped = Number(res.skipped_edited) || 0;
+      const skipNote = skipped > 0 ? "，保留 " + String(skipped) + " 句手动校对" : "";
+      showSnackbar("上下文润色完成：更新 " + String(updated) + " 句" + skipNote);
+    } catch (err) {
+      showSnackbar("批量润色失败: " + err.message);
+    } finally {
+      state.retranslatingAll = false;
+      if (dom.retranslateAllBtn) dom.retranslateAllBtn.disabled = false;
+      if (dom.retranslateAllLabel) dom.retranslateAllLabel.textContent = "润色全部字幕";
+    }
   }
 
   async function loadModels() {
@@ -1473,7 +2138,36 @@
     dom.setApiBase.value = state.settings.api_base || "https://api.openai.com/v1";
     dom.setApiModel.value = state.settings.api_model || "gpt-4o-mini";
     dom.setOllamaBase.value = state.settings.ollama_base || "http://127.0.0.1:11434";
-    dom.setOllamaModel.value = state.settings.ollama_model || "qwen2.5:7b";
+    dom.setOllamaModel.value = state.settings.ollama_model || "qwen3:4b";
+
+    state.drawerTranslatorPreset =
+      (cfg && cfg.translator_preset && state.presetsMap[cfg.translator_preset])
+        ? cfg.translator_preset
+        : inferPresetId(state.drawerTranslatorMode, dom.setApiBase.value, dom.setApiModel.value);
+
+    const styleKey = state.settings.translation_style || "colloquial";
+    if (dom.styleSelect && STYLE_META[styleKey]) {
+      dom.styleSelect.value = styleKey;
+    }
+    setDrawerTranslationStyleUI(styleKey);
+
+    if (dom.setContextWindow && state.settings.translation_context_window !== undefined) {
+      const cw = Number(state.settings.translation_context_window);
+      const snappedCw = !Number.isFinite(cw) ? "5" : cw <= 0 ? "0" : cw <= 3 ? "3" : cw >= 7 ? "8" : "5";
+      dom.setContextWindow.value = snappedCw;
+    }
+    if (dom.setTwoPassRefine) {
+      dom.setTwoPassRefine.checked = state.settings.two_pass_refine !== false;
+    }
+    if (dom.setSubtitlePunctuation) {
+      dom.setSubtitlePunctuation.checked = state.settings.subtitle_punctuation !== "standard";
+    }
+    if (dom.setAsrFillerCleanup) {
+      dom.setAsrFillerCleanup.checked = state.settings.asr_filler_cleanup !== false;
+    }
+    if (dom.setFallbackToFree) {
+      dom.setFallbackToFree.checked = state.settings.fallback_to_free !== false;
+    }
 
     if (cfg && cfg.hf_mirror !== undefined) {
       const m = cfg.hf_mirror;
@@ -1609,7 +2303,73 @@
           loadRuntimeStatus();
         }
       } else if (payload.type === "runtime_progress") {
-        if (payload.task === "cuda") {
+        if (payload.task === "local_mt" || payload.target === "local_mt") {
+          const st = String(payload.stage || "").toLowerCase();
+          const nested = payload.status && typeof payload.status === "object" ? payload.status : null;
+          const finished =
+            st === "ready" ||
+            st === "running" ||
+            st === "error" ||
+            st === "stopped" ||
+            st === "idle" ||
+            st === "installed";
+          const isDownloading =
+            nested && typeof nested.downloading === "boolean"
+              ? nested.downloading
+              : typeof payload.downloading === "boolean"
+                ? payload.downloading
+                : !finished;
+          const isRunning =
+            nested && typeof nested.running === "boolean"
+              ? nested.running
+              : typeof payload.running === "boolean"
+                ? payload.running
+                : st === "ready" || st === "running"
+                  ? true
+                  : st === "stopped" || st === "idle" || st === "error"
+                    ? false
+                    : state.localMt.running;
+          const isInstalled =
+            nested && typeof nested.installed === "boolean"
+              ? nested.installed
+              : typeof payload.installed === "boolean"
+                ? payload.installed
+                : st === "ready" || st === "running" || st === "installed"
+                  ? true
+                  : st === "idle"
+                    ? false
+                    : state.localMt.installed;
+          const prog =
+            typeof payload.progress === "number"
+              ? payload.progress
+              : typeof payload.percent === "number"
+                ? payload.percent / 100
+                : nested && typeof nested.progress === "number"
+                  ? nested.progress
+                  : state.localMt.progress;
+          const patch = Object.assign({}, nested || {}, {
+            downloading: isDownloading,
+            running: isRunning,
+            installed: isInstalled,
+            progress: prog,
+            stage: st,
+            message: typeof payload.message === "string" ? payload.message : state.localMt.message,
+            error:
+              st === "error"
+                ? (payload.error || payload.message || "部署失败")
+                : typeof payload.error === "string"
+                  ? payload.error
+                  : "",
+          });
+          applyLocalMtStatus(patch);
+          if (st === "ready" || st === "running") {
+            showSnackbar(payload.message || "本地 HY-MT1.5 翻译引擎已就绪");
+            loadLocalMtStatus();
+          } else if (st === "error") {
+            showSnackbar(payload.message || "本地 HY-MT1.5 部署失败");
+            loadLocalMtStatus();
+          }
+        } else if (payload.task === "cuda") {
           const st = String(payload.stage || "");
           const finished = st === "ready" || st === "error" || st === "removed";
           state.cudaInstalling = !finished;
@@ -2074,12 +2834,14 @@
     hideSnackbar();
     loadModels();
     loadRuntimeStatus();
+    loadLocalMtStatus();
     highlightActivePreset();
     dom.drawerBackdrop.classList.add("is-open");
     dom.settingsDrawer.classList.add("is-open");
   }
 
   function closeSettingsDrawer() {
+    stopLocalMtPolling();
     dom.drawerBackdrop.classList.remove("is-open");
     dom.settingsDrawer.classList.remove("is-open");
   }
@@ -2097,10 +2859,18 @@
       asr_model: dom.setAsrModel.value,
       device_mode: dom.setDeviceMode.value,
       translator_mode: dom.translatorSelect.value,
+      translator_preset: state.drawerTranslatorPreset,
       api_base: dom.setApiBase.value.trim(),
       api_model: dom.setApiModel.value.trim(),
       ollama_base: dom.setOllamaBase.value.trim(),
       ollama_model: dom.setOllamaModel.value.trim(),
+      translation_style: state.drawerTranslationStyle,
+      translation_context_window: dom.setContextWindow ? Number(dom.setContextWindow.value) : 5,
+      two_pass_refine: dom.setTwoPassRefine ? Boolean(dom.setTwoPassRefine.checked) : true,
+      subtitle_punctuation:
+        dom.setSubtitlePunctuation && !dom.setSubtitlePunctuation.checked ? "standard" : "clean",
+      asr_filler_cleanup: dom.setAsrFillerCleanup ? Boolean(dom.setAsrFillerCleanup.checked) : true,
+      fallback_to_free: dom.setFallbackToFree ? Boolean(dom.setFallbackToFree.checked) : true,
       hf_mirror: Boolean(dom.setHfMirror.checked),
       glossary: dom.setGlossary.value,
       reading_pace: state.drawerReadingPace,
@@ -2181,6 +2951,60 @@
       if (!btn || !btn.dataset.preset) return;
       applyTranslationPreset(btn.dataset.preset);
     });
+
+    if (dom.setApiBase) {
+      dom.setApiBase.addEventListener("input", function () {
+        updateTranslationFormVisibility();
+      });
+    }
+
+    if (dom.testTranslatorBtn) {
+      dom.testTranslatorBtn.addEventListener("click", testTranslatorConnection);
+    }
+
+    if (dom.detectLocalBtn) {
+      dom.detectLocalBtn.addEventListener("click", detectLocalAiServers);
+    }
+
+    if (dom.localMtInstallBtn) {
+      dom.localMtInstallBtn.addEventListener("click", installOrUseLocalMt);
+    }
+
+    if (dom.localMtStopBtn) {
+      dom.localMtStopBtn.addEventListener("click", stopLocalMt);
+    }
+
+    if (dom.setTranslationStyle) {
+      dom.setTranslationStyle.addEventListener("click", function (e) {
+        const btn = e.target.closest(".seg-opt");
+        if (!btn || !btn.dataset.style) return;
+        setDrawerTranslationStyleUI(btn.dataset.style);
+      });
+    }
+
+    if (dom.styleSelect) {
+      dom.styleSelect.addEventListener("change", function () {
+        const styleKey = dom.styleSelect.value || "colloquial";
+        state.settings.translation_style = styleKey;
+        setDrawerTranslationStyleUI(styleKey);
+        apiFetch("/api/settings", {
+          method: "POST",
+          body: { translation_style: styleKey },
+        })
+          .then(function (updated) {
+            syncSettingsToUI(updated, false);
+            const lbl = (state.stylesMap[styleKey] && state.stylesMap[styleKey].label) || styleKey;
+            showSnackbar("翻译风格已切换为「" + lbl + "」");
+          })
+          .catch(function (err) {
+            showSnackbar("切换风格失败: " + err.message);
+          });
+      });
+    }
+
+    if (dom.retranslateAllBtn) {
+      dom.retranslateAllBtn.addEventListener("click", retranslateAllSubtitles);
+    }
 
     dom.setOverlayWidth.addEventListener("click", function (e) {
       const btn = e.target.closest(".seg-opt");
@@ -2270,6 +3094,7 @@
       const mode = dom.translatorSelect.value;
       state.settings.translator_mode = mode;
       state.drawerTranslatorMode = mode;
+      state.drawerTranslatorPreset = inferPresetId(mode, dom.setApiBase.value, dom.setApiModel.value);
       highlightActivePreset();
       apiFetch("/api/settings", {
         method: "POST",
@@ -2479,6 +3304,7 @@
     });
     loadSettings();
     loadModels();
+    loadPresets();
     loadHistory().finally(function () {
       connectSSE();
     });

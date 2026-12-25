@@ -243,10 +243,25 @@
                 <span>翻译引擎</span>
               </label>
               <select id="translator-select" class="md-select" aria-label="翻译引擎" data-testid="translator-select">
-                <option value="free">免配置直译 (推荐)</option>
+                <option value="free">免配置增强直译 (推荐)</option>
                 <option value="ollama">本地 Ollama</option>
-                <option value="openai">OpenAI 兼容 API</option>
+                <option value="openai">AI 大模型 / 本地 MT</option>
                 <option value="passthrough">仅英文字幕</option>
+              </select>
+            </div>
+
+            <div class="inline-field">
+              <label class="inline-field-label" for="style-select">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2l2.4 5.2L20 9.6l-5.6 2.4L12 17.2 9.6 12 4 9.6l5.6-2.4L12 2zm7 12l1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2L19 14z"/>
+                </svg>
+                <span>字幕风格</span>
+              </label>
+              <select id="style-select" class="md-select" aria-label="字幕翻译风格" data-testid="style-select">
+                <option value="colloquial">口语字幕</option>
+                <option value="tech_podcast">科技播客</option>
+                <option value="academic">学术严谨</option>
+                <option value="concise">极简快读</option>
               </select>
             </div>
           </div>
@@ -383,6 +398,18 @@
               <span>保存为交互目录书 (HTML)</span>
             </button>
             <div class="stream-footer-actions">
+              <button
+                id="retranslate-all-btn"
+                class="btn btn-tonal btn-sm"
+                type="button"
+                title="结合前后文滑动窗口重新润色本场未手动校对的字幕"
+                data-testid="retranslate-all-btn"
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2l2.4 5.2L20 9.6l-5.6 2.4L12 17.2 9.6 12 4 9.6l5.6-2.4L12 2zm7 12l1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2L19 14z"/>
+                </svg>
+                <span id="retranslate-all-label">润色全部字幕</span>
+              </button>
               <button id="export-srt-btn" class="btn btn-outlined btn-sm" type="button" data-testid="export-srt-btn">
                 导出 SRT
               </button>
@@ -696,49 +723,252 @@
         </div>
       </section>
 
-      <!-- 2. Translation Provider Presets + API / Ollama -->
+      <!-- 4. Translation Engine Presets, Local AI, Style & Fluency Controls -->
       <section class="settings-group">
-        <h3 class="settings-group-title">翻译引擎与快速预设</h3>
-        <div class="preset-pills" id="preset-pills" data-testid="preset-pills">
-          <button type="button" class="preset-pill" data-preset="free" data-testid="preset-free">免配置直译</button>
-          <button type="button" class="preset-pill" data-preset="deepseek" data-testid="preset-deepseek">DeepSeek</button>
-          <button type="button" class="preset-pill" data-preset="openai" data-testid="preset-openai">OpenAI</button>
-          <button type="button" class="preset-pill" data-preset="ollama" data-testid="preset-ollama">本地 Ollama</button>
+        <h3 class="settings-group-title">翻译引擎与智能预设</h3>
+        <div class="preset-pills preset-pills-expanded" id="preset-pills" data-testid="preset-pills">
+          <button type="button" class="preset-pill" data-preset="free" data-testid="preset-free">
+            <span class="preset-name">免配置直译</span>
+            <span class="preset-tag is-free">免Key</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="deepseek" data-testid="preset-deepseek">
+            <span class="preset-name">DeepSeek</span>
+            <span class="preset-tag is-pro">高流畅</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="siliconflow" data-testid="preset-siliconflow">
+            <span class="preset-name">SiliconFlow</span>
+            <span class="preset-tag is-free">免费MT</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="qwen_mt" data-testid="preset-qwen_mt">
+            <span class="preset-name">通义 Qwen-MT</span>
+            <span class="preset-tag is-pro">专精MT</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="qwen" data-testid="preset-qwen">
+            <span class="preset-name">通义千问</span>
+            <span class="preset-tag">国内直连</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="gemini" data-testid="preset-gemini">
+            <span class="preset-name">Gemini</span>
+            <span class="preset-tag">极速</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="groq" data-testid="preset-groq">
+            <span class="preset-name">Groq</span>
+            <span class="preset-tag">超低延迟</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="openrouter" data-testid="preset-openrouter">
+            <span class="preset-name">OpenRouter</span>
+            <span class="preset-tag">多模型</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="openai" data-testid="preset-openai">
+            <span class="preset-name">OpenAI</span>
+            <span class="preset-tag">GPT-4o</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="ollama" data-testid="preset-ollama">
+            <span class="preset-name">本地 Ollama</span>
+            <span class="preset-tag is-local">本地免费</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="local_mt" data-testid="preset-local_mt">
+            <span class="preset-name">本地 HY-MT1.5</span>
+            <span class="preset-tag is-local">RTX加速</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="custom" data-testid="preset-custom">
+            <span class="preset-name">自定义 API</span>
+            <span class="preset-tag">兼容</span>
+          </button>
         </div>
 
-        <div class="form-field">
-          <label for="set-api-base">OpenAI 兼容 API Base URL</label>
-          <input id="set-api-base" class="form-input" type="text" placeholder="https://api.openai.com/v1">
-        </div>
-        <div class="form-field">
-          <label for="set-api-model">模型名称</label>
-          <input id="set-api-model" class="form-input" type="text" placeholder="gpt-4o-mini / deepseek-chat">
-        </div>
-        <div class="form-field">
-          <label for="set-api-key">
-            <span>API Key</span>
-            <button id="clear-api-key-btn" class="btn-text hidden" type="button" style="height:auto;padding:0 4px;font-size:12px;">清除已存密钥</button>
-          </label>
-          <div class="password-wrap">
-            <input id="set-api-key" class="form-input" type="password" placeholder="免配置直译或本地 Ollama 可留空" autocomplete="off">
-            <button id="toggle-key-vis" class="password-toggle" type="button" aria-label="显示或隐藏 API Key">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-                <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/>
-              </svg>
-            </button>
+        <!-- OpenAI-Compatible Endpoint Fields -->
+        <div class="provider-fields" id="openai-fields-group">
+          <div class="form-field">
+            <label for="set-api-base">OpenAI 兼容 API Base URL</label>
+            <input id="set-api-base" class="form-input" type="text" placeholder="https://api.deepseek.com/v1">
           </div>
-          <span class="field-hint" id="set-api-key-hint">仅保存在本机用户配置目录，绝不写入导出的目录书。</span>
+          <div class="form-field">
+            <label for="set-api-model">模型名称</label>
+            <input id="set-api-model" class="form-input" type="text" placeholder="deepseek-chat / tencent/Hunyuan-MT-7B / HY-MT1.5-1.8B">
+          </div>
+          <div class="form-field" id="api-key-field" data-testid="api-key-field">
+            <label for="set-api-key">
+              <span>API Key</span>
+              <button id="clear-api-key-btn" class="btn-text hidden" type="button" style="height:auto;padding:0 4px;font-size:12px;">清除已存密钥</button>
+            </label>
+            <div class="password-wrap">
+              <input id="set-api-key" class="form-input" type="password" placeholder="免配置直译或本地服务可留空" autocomplete="off">
+              <button id="toggle-key-vis" class="password-toggle" type="button" aria-label="显示或隐藏 API Key">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                  <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/>
+                </svg>
+              </button>
+            </div>
+            <span class="field-hint" id="set-api-key-hint">仅保存在本机用户配置目录，绝不写入日志或导出的目录书。</span>
+          </div>
         </div>
 
-        <div class="form-row-2">
+        <div class="no-key-banner hidden" id="no-key-banner" data-testid="no-key-banner">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.6 12l1.4-1.4 2.8 2.8 5.2-5.2 1.4 1.4-6.6 6.6z"/>
+          </svg>
+          <span id="no-key-banner-text">当前模式无需 API Key，开箱即可使用。</span>
+        </div>
+
+        <!-- Ollama Local Fields -->
+        <div class="form-row-2" id="ollama-fields-group">
           <div class="form-field">
             <label for="set-ollama-base">本地 Ollama 地址</label>
             <input id="set-ollama-base" class="form-input" type="text" placeholder="http://127.0.0.1:11434">
           </div>
           <div class="form-field">
             <label for="set-ollama-model">Ollama 模型</label>
-            <input id="set-ollama-model" class="form-input" type="text" placeholder="qwen2.5:7b">
+            <input id="set-ollama-model" class="form-input" type="text" placeholder="qwen3:4b">
           </div>
+        </div>
+
+        <!-- Live Connection Test Action + Result Card -->
+        <div class="test-conn-bar">
+          <button
+            id="test-translator-btn"
+            class="btn btn-tonal btn-sm"
+            type="button"
+            data-testid="test-translator-btn"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+              <path d="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z"/>
+            </svg>
+            <span id="test-translator-label">测试连接</span>
+          </button>
+          <span class="field-hint">实时试译一句地道英文，验证连通性与响应延迟</span>
+        </div>
+
+        <div class="test-result-card hidden" id="translator-test-result" role="status" aria-live="polite" data-testid="translator-test-result">
+          <div class="test-result-head">
+            <span class="test-result-badge" id="test-result-badge">成功</span>
+            <span class="test-result-meta" id="test-result-meta"></span>
+          </div>
+          <div class="test-result-zh" id="test-result-zh"></div>
+          <div class="test-result-en" id="test-result-en"></div>
+        </div>
+
+        <!-- Local Offline AI Discovery + One-Click Managed HY-MT1.5 Card -->
+        <div class="local-ai-card" id="local-ai-card" data-testid="local-ai-card">
+          <div class="local-ai-head">
+            <div class="local-ai-title-wrap">
+              <span class="local-ai-title">本地离线 AI 翻译</span>
+              <span class="local-ai-badge" id="local-mt-status-badge" data-testid="local-mt-status-badge">未部署</span>
+            </div>
+            <button
+              id="detect-local-btn"
+              class="btn btn-outlined btn-xs"
+              type="button"
+              data-testid="detect-local-btn"
+            >
+              扫描本地 AI
+            </button>
+          </div>
+
+          <div class="local-servers-list hidden" id="local-servers-list" data-testid="local-servers-list"></div>
+
+          <p class="runtime-status-desc" id="local-mt-status-desc">
+            可自动发现本机 Ollama / LM Studio / llama-server，或按需一键部署腾讯 HY-MT1.5-1.8B（~1.1 GB，Vulkan 显卡加速，离线媲美云端）。
+          </p>
+
+          <div class="runtime-actions-row">
+            <button
+              id="local-mt-install-btn"
+              class="btn btn-tonal btn-xs"
+              type="button"
+              data-testid="local-mt-install-btn"
+            >
+              一键部署本地 HY-MT1.5 (1.1GB)
+            </button>
+            <button
+              id="local-mt-stop-btn"
+              class="btn btn-outlined btn-xs hidden"
+              type="button"
+              data-testid="local-mt-stop-btn"
+            >
+              停止释放显存
+            </button>
+          </div>
+
+          <div class="cuda-progress-wrap hidden" id="local-mt-progress-wrap" data-testid="local-mt-progress-wrap">
+            <div class="cuda-progress-head">
+              <span id="local-mt-progress-text">正在准备下载本地 HY-MT1.5 翻译引擎…</span>
+              <span id="local-mt-progress-pct">0%</span>
+            </div>
+            <div class="cuda-progress-track">
+              <div class="cuda-progress-fill" id="local-mt-progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Translation Style & Fluency Polish -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">翻译风格与去翻译腔润色</h3>
+
+        <div class="form-field">
+          <label>字幕翻译风格</label>
+          <div class="seg-control-inline" id="set-translation-style" data-testid="set-translation-style">
+            <button type="button" class="seg-opt is-active" data-style="colloquial" data-testid="style-colloquial">口语字幕</button>
+            <button type="button" class="seg-opt" data-style="tech_podcast" data-testid="style-tech_podcast">科技播客</button>
+            <button type="button" class="seg-opt" data-style="academic" data-testid="style-academic">学术严谨</button>
+            <button type="button" class="seg-opt" data-style="concise" data-testid="style-concise">极简快读</button>
+          </div>
+          <span class="field-hint" id="translation-style-hint">地道中文影视口语，重构英文语序、自然化习语，彻底告别生硬直译。</span>
+        </div>
+
+        <div class="runtime-idle-row" style="border-top: none; padding-top: 0;">
+          <label for="set-context-window">上下文记忆句数</label>
+          <select id="set-context-window" class="form-select form-select-sm" data-testid="set-context-window">
+            <option value="0">关闭 (仅当前句)</option>
+            <option value="3">最近 3 句</option>
+            <option value="5" selected>最近 5 句 (推荐)</option>
+            <option value="8">最近 8 句 (长语境)</option>
+          </select>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">上下文二次润色 (Two-Pass)</span>
+            <div class="field-hint">先毫秒级出字不卡顿，成句后结合前文语境静默润色并原位更新</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-two-pass-refine" type="checkbox" checked data-testid="set-two-pass-refine">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">简洁字幕标点 (Netflix 字幕风)</span>
+            <div class="field-hint">去掉句末生硬句号与多余逗号，保留问号/感叹号与清晰中英间距</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-subtitle-punctuation" type="checkbox" checked data-testid="set-subtitle-punctuation">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">口语卡顿词清理</span>
+            <div class="field-hint">翻译前自动去除英文识别里的 um / uh / 重复结巴词</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-asr-filler-cleanup" type="checkbox" checked data-testid="set-asr-filler-cleanup">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">异常自动回退免配置翻译</span>
+            <div class="field-hint">云端或本地 AI 超时/限流时自动切换备用线路，确保字幕永不空白</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-fallback-to-free" type="checkbox" checked data-testid="set-fallback-to-free">
+            <span class="md-switch-track"></span>
+          </label>
         </div>
       </section>
 

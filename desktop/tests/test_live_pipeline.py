@@ -403,7 +403,12 @@ def test_translator_modes_cache_context_glossary_fast_draft_and_failover() -> No
         if req.full_url.endswith("/chat/completions"):
             body = json.loads((req.data or b"{}").decode("utf-8"))
             last_user = body["messages"][-1]["content"]
-            reply = f"「精译：{last_user}」"
+            marker = "<current>"
+            if marker in last_user and "</current>" in last_user:
+                cur_en = last_user.split(marker, 1)[1].split("</current>", 1)[0]
+            else:
+                cur_en = last_user
+            reply = f"「大模型上下文精译：{cur_en}」"
             return 200, json.dumps({"choices": [{"message": {"content": reply}}]}).encode("utf-8")
         if req.full_url.endswith("/api/chat"):
             return 200, json.dumps({"message": {"content": "本地模型翻译成功。"}}).encode("utf-8")
@@ -431,7 +436,7 @@ def test_translator_modes_cache_context_glossary_fast_draft_and_failover() -> No
     assert len(http_calls) == 1
 
     # 2) OpenAI mode: fast draft uses free path without polluting LLM final cache;
-    #    final uses Pro LLM with 3-sentence context + glossary system prompt!
+    #    final uses Pro LLM with structured XML <glossary>/<context>/<current> prompt!
     secret_key = "sk-test-super-secret-987654321"
     translator.update_config(
         TranslatorConfig(
@@ -441,6 +446,7 @@ def test_translator_modes_cache_context_glossary_fast_draft_and_failover() -> No
             api_model="deepseek-chat",
             glossary=glossary_str,
             fast_draft_for_llm=True,
+            context_window=3,
         )
     )
     draft_res = translator.translate("Attention lets tokens share information.", is_final=False)
@@ -449,33 +455,53 @@ def test_translator_modes_cache_context_glossary_fast_draft_and_failover() -> No
 
     # Now final translation on the EXACT SAME sentence must hit OpenAI (NOT the draft cache!)
     r3 = translator.translate("Attention lets tokens share information.", is_final=True)
-    assert r3.zh == "精译：注意力机制 lets tokens share information."
+    assert r3.zh == "大模型上下文精译：注意力机制 lets 词元 share information."
     assert r3.provider == "openai"
     last_url, last_headers, last_data = http_calls[-1]
     assert last_url == "https://api.example.com/v1/chat/completions"
     assert last_headers["authorization"] == f"Bearer {secret_key}"
     sent_messages = json.loads((last_data or b"{}").decode("utf-8"))["messages"]
+    assert len(sent_messages) == 2
     assert sent_messages[0]["role"] == "system"
     assert "token -> 词元" in sent_messages[0]["content"]
     assert "embedding -> 词嵌入" in sent_messages[0]["content"]
-    assert len(sent_messages) >= 4
+    assert "<glossary>" in sent_messages[1]["content"]
+    assert "<context>" in sent_messages[1]["content"]
+    assert (
+        "<current>Attention lets tokens share information.</current>" in sent_messages[1]["content"]
+    )
 
-    # Add 2 more finals -> verify 3-sentence rolling context (system + 3*2 + user = 8 messages)
+    # Add 3 more finals -> verify structured XML rolling window carries 3 prior turns (no fake chat-turn replay!)
     translator.translate("Sentence two about embeddings.", is_final=True)
     translator.translate("Sentence three about transformers.", is_final=True)
     translator.translate("Sentence four checks rolling window.", is_final=True)
     sent_four = json.loads((http_calls[-1][2] or b"{}").decode("utf-8"))["messages"]
-    assert len(sent_four) == 8  # 1 system + 3 prior (user+assistant) pairs + 1 current user
+    assert len(sent_four) == 2
+    ctx_block = sent_four[1]["content"]
+    assert "[1] EN:" in ctx_block and "[2] EN:" in ctx_block and "[3] EN:" in ctx_block
+    assert "[4] EN:" not in ctx_block
+    assert "<current>Sentence four checks rolling window.</current>" in ctx_block
 
-    # 3) Ollama mode
+    # 3) Ollama mode (default clean subtitle punctuation strips trailing "。", standard preserves it)
     translator.update_config(
         TranslatorConfig(
             mode="ollama", ollama_base="http://127.0.0.1:11434", ollama_model="qwen2.5:7b"
         )
     )
     r4 = translator.translate("Transformers scale smoothly.")
-    assert r4.zh == "本地模型翻译成功。"
+    assert r4.zh == "本地模型翻译成功"
     assert http_calls[-1][0] == "http://127.0.0.1:11434/api/chat"
+    r4_std = translator.translate(
+        "Transformers scale smoothly.",
+        config_override=TranslatorConfig(
+            mode="ollama",
+            ollama_base="http://127.0.0.1:11434",
+            ollama_model="qwen2.5:7b",
+            subtitle_punctuation="standard",
+        ),
+        bypass_cache=True,
+    )
+    assert r4_std.zh == "本地模型翻译成功。"
 
     # 4) Passthrough mode (zero network)
     before = len(http_calls)
@@ -587,7 +613,7 @@ def test_decoupled_nonblocking_translation_does_not_stall_asr(tmp_path: Path) ->
     hist = ctrl.get_history()
     assert len(hist["segments"]) >= 2
     assert all(
-        seg["zh"] == "慢速网络译文。" and seg["translating"] is False for seg in hist["segments"]
+        seg["zh"] == "慢速网络译文" and seg["translating"] is False for seg in hist["segments"]
     )
 
     # SSE stream emitted initial English (translating=True) then updated same ID (translating=False)
@@ -598,9 +624,7 @@ def test_decoupled_nonblocking_translation_does_not_stall_asr(tmp_path: Path) ->
             events.append(ev)
     sub_events = [e for e in events if e.get("type") == "subtitle" and e.get("is_final")]
     assert any(e.get("translating") is True for e in sub_events)
-    assert any(
-        e.get("translating") is False and e.get("zh") == "慢速网络译文。" for e in sub_events
-    )
+    assert any(e.get("translating") is False and e.get("zh") == "慢速网络译文" for e in sub_events)
 
 
 # ---------------------------------------------------------------------------
@@ -785,7 +809,15 @@ def test_http_health_models_devices_settings_translator_test_static_and_cors(
         base, "POST", "/api/translator/test", {"translator_mode": "free"}
     )
     assert code == 200 and test_res["ok"] is True
-    assert test_res["zh"] == "神经网络学习分层语义表征。"
+    assert test_res["zh"] == "神经网络学习分层语义表征"
+    code_std, _, test_res_std = _http_json(
+        base,
+        "POST",
+        "/api/translator/test",
+        {"translator_mode": "free", "subtitle_punctuation": "standard"},
+    )
+    assert code_std == 200 and test_res_std["ok"] is True
+    assert test_res_std["zh"] == "神经网络学习分层语义表征。"
 
     code, _, updated = _http_json(
         base,
@@ -984,7 +1016,7 @@ def test_demo_file_ffmpeg_pipe_and_atlas_build_with_range_media(
 
     _http_json(base, "POST", "/api/live/stop", {})
     assert len(hist.get("segments", [])) >= 1
-    assert hist["segments"][0]["zh"] == "神经网络学习分层语义表征。"
+    assert hist["segments"][0]["zh"] == "神经网络学习分层语义表征"
 
     # Write sibling subtitle next to wav_path to verify automatic sibling subtitle detection too!
     write_bilingual_vtt(

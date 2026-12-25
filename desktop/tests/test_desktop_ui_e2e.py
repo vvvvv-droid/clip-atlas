@@ -1560,3 +1560,204 @@ def test_real_non_mock_3b1b_live_speech_to_chinese_atlas(tmp_path: Path) -> None
             )
     finally:
         server.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 5. v2 Translation 100x UI E2E (12 Presets, Style Pills, Connection Test,
+#    Detect-Local, Local-MT Idle SSE Guard, Fluency Toggles & Batch Retranslate)
+# ---------------------------------------------------------------------------
+
+
+def test_v2_translation_ui_controls_presets_local_ai_and_retranslate(tmp_path: Path) -> None:
+    from backend.translator import SubtitleTranslator, TranslatorConfig
+
+    def _stub_http(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        if req.full_url.endswith("/chat/completions"):
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": "地道口语精修字幕"}}]}
+            ).encode("utf-8")
+        payload = [[["免配置测试成功译文", "x"]], None, "en"]
+        return 200, json.dumps(payload).encode("utf-8")
+
+    stub_tr = SubtitleTranslator(TranslatorConfig(mode="free"), http_opener=_stub_http)
+    server = create_server(
+        host="127.0.0.1",
+        port=0,
+        ui_dir=PROJECT_ROOT / "ui",
+        data_dir=tmp_path / "data",
+        output_dir=tmp_path / "output",
+        translator=stub_tr,
+    )
+    server.start_in_thread()
+    base = server.base_url
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    external_requests: list[str] = []
+
+    try:
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            context = browser.new_context(viewport={"width": 1180, "height": 820})
+            try:
+                page = context.new_page()
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                page.on(
+                    "request",
+                    lambda req: (
+                        external_requests.append(req.url)
+                        if req.url.startswith(("http://", "https://"))
+                        and not req.url.startswith(base)
+                        else None
+                    ),
+                )
+
+                page.goto(f"{base}/", wait_until="networkidle")
+
+                # 1) Top-bar Style quick selector persists to backend
+                expect(page.get_by_test_id("style-select")).to_be_visible()
+                page.get_by_test_id("style-select").select_option("tech_podcast")
+                page.wait_for_timeout(200)
+                _, cfg_after_style = _http_json(f"{base}/api/settings")
+                assert cfg_after_style["translation_style"] == "tech_podcast"
+
+                # 2) Open Settings Drawer -> verify all 12 contract presets & smart API-key visibility
+                page.get_by_test_id("settings-open").click()
+                expect(page.get_by_test_id("settings-drawer")).to_have_class(
+                    re.compile(r"\bis-open\b")
+                )
+
+                for pid in (
+                    "free",
+                    "deepseek",
+                    "siliconflow",
+                    "qwen_mt",
+                    "qwen",
+                    "gemini",
+                    "groq",
+                    "openrouter",
+                    "openai",
+                    "ollama",
+                    "local_mt",
+                    "custom",
+                ):
+                    expect(page.get_by_test_id(f"preset-{pid}")).to_be_visible()
+
+                # Cloud preset shows API key field & hides no-key banner
+                page.get_by_test_id("preset-siliconflow").click()
+                expect(page.locator("#set-api-base")).to_have_value("https://api.siliconflow.cn/v1")
+                expect(page.locator("#set-api-model")).to_have_value("tencent/Hunyuan-MT-7B")
+                expect(page.get_by_test_id("api-key-field")).to_be_visible()
+                expect(page.get_by_test_id("no-key-banner")).to_be_hidden()
+
+                # Local MT preset hides API key field & shows no-key banner
+                page.get_by_test_id("preset-local_mt").click()
+                expect(page.locator("#set-api-base")).to_have_value("http://127.0.0.1:18181/v1")
+                expect(page.locator("#set-api-model")).to_have_value("HY-MT1.5-1.8B")
+                expect(page.get_by_test_id("api-key-field")).to_be_hidden()
+                expect(page.get_by_test_id("no-key-banner")).to_be_visible()
+
+                # Free preset + live Connection Test button
+                page.get_by_test_id("preset-free").click()
+                expect(page.get_by_test_id("api-key-field")).to_be_hidden()
+                page.get_by_test_id("test-translator-btn").click()
+                expect(page.get_by_test_id("translator-test-result")).to_be_visible(timeout=5000)
+                expect(page.get_by_test_id("translator-test-result")).to_contain_text(
+                    "免配置测试成功译文"
+                )
+
+                # 3) Local AI Discovery button & SSE local_mt stage="idle" guard
+                page.get_by_test_id("detect-local-btn").click()
+                expect(page.get_by_test_id("local-servers-list")).to_be_visible(timeout=5000)
+
+                server.ctx.broadcaster.publish(
+                    {
+                        "type": "runtime_progress",
+                        "task": "local_mt",
+                        "target": "local_mt",
+                        "stage": "idle",
+                        "percent": 0,
+                        "progress": 0.0,
+                        "message": "已停止本地 HY-MT1.5 引擎并释放显存",
+                        "installed": False,
+                        "running": False,
+                        "status": {"installed": False, "running": False, "downloading": False},
+                    }
+                )
+                page.wait_for_timeout(200)
+                badge_now = page.get_by_test_id("local-mt-status-badge").inner_text().strip()
+                assert badge_now != "部署中", (
+                    f"SSE stage=idle falsely set deploying state: {badge_now!r}"
+                )
+                assert page.get_by_test_id("local-mt-progress-wrap").is_hidden()
+
+                # 4) Fluency style pills, context window & 4 toggles persist on Save
+                page.get_by_test_id("style-concise").click()
+                page.get_by_test_id("set-context-window").select_option("8")
+                page.get_by_test_id("set-two-pass-refine").uncheck()
+                page.get_by_test_id("set-subtitle-punctuation").uncheck()
+                page.get_by_test_id("set-asr-filler-cleanup").uncheck()
+                page.get_by_test_id("set-fallback-to-free").uncheck()
+                page.get_by_test_id("settings-save-btn").click()
+                page.wait_for_timeout(250)
+
+                _, saved_cfg = _http_json(f"{base}/api/settings")
+                assert saved_cfg["translation_style"] == "concise"
+                assert saved_cfg["translation_context_window"] == 8
+                assert saved_cfg["two_pass_refine"] is False
+                assert saved_cfg["subtitle_punctuation"] == "standard"
+                assert saved_cfg["asr_filler_cleanup"] is False
+                assert saved_cfg["fallback_to_free"] is False
+
+                # 5) Batch "润色全部字幕" button + refined badge + overlay in-place 0px overlap
+                _http_json(
+                    f"{base}/api/settings",
+                    method="POST",
+                    payload={
+                        "translator_mode": "openai",
+                        "api_base": "https://api.deepseek.com/v1",
+                        "api_key": TEST_SECRET_KEY,
+                        "api_model": "deepseek-chat",
+                        "subtitle_punctuation": "clean",
+                    },
+                )
+                overlay_page = context.new_page()
+                overlay_page.set_viewport_size({"width": 900, "height": 226})
+                overlay_page.goto(f"{base}/overlay", wait_until="networkidle")
+                overlay_page.mouse.move(2, 2)
+                _wait_overlay_sse_ready(overlay_page, server)
+
+                _http_json(
+                    f"{base}/api/live/start",
+                    method="POST",
+                    payload={"source_mode": "mock", "mock_interval_ms": 60},
+                )
+                expect(page.locator(".sub-item:not(.is-draft)")).to_have_count(4, timeout=8000)
+                page.wait_for_timeout(300)
+
+                # Click "润色全部字幕" -> triggers POST /api/live/retranslate -> SSE subtitle_update
+                expect(page.get_by_test_id("retranslate-all-btn")).to_be_visible()
+                page.get_by_test_id("retranslate-all-btn").click()
+                expect(page.get_by_test_id("cue-refined-tag")).to_have_count(4, timeout=8000)
+                expect(page.locator(".sub-item .sub-zh").first).to_contain_text("地道口语精修字幕")
+
+                # Overlay updated in-place cleanly without duplicating cues or breaking 0px overlap
+                expect(overlay_page.get_by_test_id("overlay-zh")).to_have_text(
+                    "地道口语精修字幕", timeout=4000
+                )
+                _assert_overlay_strict_zero_overlap(
+                    overlay_page, context_label="v2-after-retranslate-refined"
+                )
+
+                assert not console_errors, f"Console errors: {console_errors}"
+                assert not page_errors, f"Page errors: {page_errors}"
+                assert not external_requests, f"External requests: {external_requests}"
+            finally:
+                context.close()
+                browser.close()
+    finally:
+        server.shutdown()
