@@ -3,7 +3,7 @@
 ## 当前状态
 - **阶段**: M2 v0.2 网页直出、Podcasting 2.0 RSS、三态智能播放降级与桌面安装包可行性评估已完工并实测验收
 - **分支**: `dev`
-- **验收基线**: `142 passed`（133 单元测试 + 9 Playwright 真实浏览器 `file://` & `http://127.0.0.1` E2E）｜**100.00% 语句覆盖率与 100.00% 分支覆盖率**（零 `# pragma: no cover`）｜`ruff check` / `ruff format --check` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 249L、`cli.py` 118L。
+- **验收基线**: `160 passed`（150 单元测试 + 10 Playwright 真实浏览器 `file://` & `http://127.0.0.1` E2E）｜**100.00% 语句覆盖率与 100.00% 分支覆盖率**（零 `# pragma: no cover`，2172 stmts / 730 branches 全覆盖）｜`ruff check` / `ruff format --check` 0 错｜`mypy --strict` 全仓（`src` + `tests` + `scripts`）0 错｜`base.html` 77L、`style.css` 142L、`js/*.js` 全部 ≤ 246L、`cli.py` 115L。
 - **关键变更 (ADR)**:
   1. **合入 v3.5 性能硬化与模块化拆分**：完整镜像合入 `clip-atlas-v3.5-final-bugfixed-100cov-v2.zip`（含 `scripts/guard_checks/` 8 模块拆分、硬红线 `MAX_GUARD_MODULE_LINES = 260`、跨文档同步与前端契约门禁、18.1x pHash 去重与 2x 检索建索引提速、4 个运行时交互 Bug 修复）。
   2. **后端与审计零漏洞硬化 (`sources/local.py`, `ingest/media.py`, `ingest/subtitles.py`, `analyze/__init__.py`, `analyze/keyframes.py`, `analyze/segmenter.py`, `render/builder.py`, `cli.py`)**：
@@ -11,7 +11,7 @@
      - `ffprobe`/`ffmpeg` 全量拦截 `inf`/`nan`（消除 `OverflowError`）与 `OSError`，跳过 `attached_pic` 封面流；
      - 损坏 BOM 文件安全回退解码，空 BOM 报 `InputError`；
      - 通用内嵌章节名（`Chapter 1`）在有字幕时自动升级为字幕摘要标题，避免误触 `AuditError`；
-     - `analyze_media` 终态走完整 Pydantic `AtlasDocument(...)` 校验，`finalize_keyframes` 无条件保证单调时间戳，`TEMPLATE_OVERHEAD_ESTIMATE` 上调至 65KB 并配单测锁死；
+     - `analyze_media` 终态走完整 Pydantic `AtlasDocument(...)` 校验，`finalize_keyframes` 无条件保证单调时间戳，`TEMPLATE_OVERHEAD_ESTIMATE` 初期上调至 65KB（后于 v3.7 调至 `75_000`）并配单测锁死；
      - `audit_html` 补齐 `#atlas-user-notes` JSON/XSS 审计、内联 `<script>`/`on*=`/`data:image/svg+xml` 拦截与单段 POSIX 路径泄露（`/tmp/file`、`/etc/passwd`）检测。
   3. **前端零缺陷与干净离线导出 (`js/notes.js`, `js/player.js`, `js/search.js`, `js/views.js`, `style.css`)**：
      - `notes.js` 转义 `\u2028`/`\u2029`、导出前剥离浏览器扩展注入的外链 `<script>`/`<link>`/`<iframe>` 与非 strict 脚本、复位按钮/状态栏/隐藏态、修复空 `localStorage` 覆盖导入星标并延长 `revokeObjectURL` 至 60s；
@@ -43,10 +43,16 @@
 
   11. **白天全仓审计：M2 时长溢出、yt-dlp id 路径穿越、工具解析回退与时长上限 SSOT（2026-12-24，红区受控更新 `src/clip_atlas/schema.py`）**：`seconds_to_ms` 对 `1e308` 等有限超大秒值二次 `isfinite` 并按上限丢弃，RSS `itunes:duration` 终值超限归零；`_safe_video_id` 拒绝 `/` `\\` NUL `.` `..`；`resolve_ffmpeg` / `_resolve_binary` 在 PATH 未命中时回退 `sys.executable` 同目录，与 `doctor`/`yt-dlp` 对齐；红区 ADR：将 `MAX_DURATION_MS = 3_600_000_000` 归口 `schema.py`，`ingest/media.py`、`sources/ytdlp.py`、`sources/rss.py` 统一引用，防止 M2 再次漏同步 ingest 已有上限。回归测试落位 `tests/unit/test_audit_20261224.py`，台账 D-032/D-033/D-034。
 
+  12. **三智能体深度审核与零漏洞全链路加固（2026-12-25，Commit 1 `7e5211f` 拆分 + Commit 2 `0a6c22c` 修复，红区受控更新 `src/clip_atlas/schema.py`, `scripts/**`, `.github/workflows/ci.yml`, `docs/*`）**：
+      - **红区 ADR (`schema.py`)**：新增 SSOT `MAX_SUBTITLE_BYTES = 10_485_760`；`AtlasDocument._validate_monotonic_order` 补齐 `cues` 的 `start_ms` 单调递增校验与章节-字幕归属一致性校验（`Chapter.cue_ids` 中每条 `cid` 对应 `cue.chapter_id == ch.id` 且不跨章重复），`tests/fixtures/atlas_schema.snapshot.json` 保持 100% 不变。
+      - **贴顶模块拆分 (`7e5211f`)**：行为等价拆出 `sources/{url_guard,chapters}.py`、`ingest/tracks.py`、`analyze/frame_ops.py`、`render/auditor.py`、`scripts/guard_checks/{html_audit,py_test_safety,circuit_breaker}.py`，并新增顶层安全工具 `toolpath.py` 与 `fs_safety.py`，全仓文件均留足安全余量。
+      - **全链路修复 (`0a6c22c`)**：本地字幕大小写折叠发现 + 精确/语言轨同收 + 统一双轨/双语镜像去重 + 空副轨容错 + `<br>` 预转 `\N` / SRT 保留字面 `\n` / 无 BOM UTF-16 探测 / 本地 10MB 读取上限 / 无 Styles ASS 嗅探；RSS MIME 去参优先 + ASCII `Content-Length` 防 `²` 与超长数 + 开放章节终点回修 + `RecursionError` 捕获；极低 `fps` 归零 + MKV 流时长兜底 + 空词袋/长停顿门控 + 二轮 pHash 保章锚点 + `select_within_cap` 排序 + `ffprobe -v error` + `-nostats -nostdin` + `NoDefaultCurrentDirectoryInExePath` CWD 劫持防护；`audit_html` 补齐 `srcset`（WebP base64 `//` 无误报）/`ping`/`cite`/`srcdoc`、`file://` 全形态与 POSIX UNC `//server/share` 泄露检测、离线 `source_url` 校验，并仅对 CSS 外链扫描剥离 `atlas-data` + `atlas-user-notes`；`url_guard.py` 封堵 NAT64/IPv4-compatible/SIIT/IPv4-mapped/site-local 与 IPv4/IPv6 组播 SSRF；Windows `NUL.html`/保留设备名与 `OSError` 优雅退出码 `2`、`_probe_tool` 非零退出码检测、`file://` CLI 拒绝、全仓 LF (`newline="\n"`) 与 CLI `audit` 字节口径一致；前端补齐剪贴板失败提示、导出剥离扩展 `<style>`/`<embed>`/`<object>`/`<base>`/非 atlas JSON 及嵌入 iframe `allow="autoplay; fullscreen"`；门禁修复 `js_lexer` 7 类正则字面量绕过、`--verify-proof` 文档感知策略 + `SHA_HEX_RE` + `--mode ci-dev` 实测 `tests` 对齐 + `GUARD_BASE_REF` 事件感知反作弊。回归落位 `tests/unit/test_audit_20261225_{ingest,sources_analyze,security_cli,guard_frontend}.py`，台账 D-035～D-039。
+      - **明确驳回的审核报告不合理建议（防后续回退）**：① 禁止在 `LOCAL_PATH_PATTERNS` 排除 `atlas-data`（会破坏 SPEC §1/§5 隐私防线）；② 禁止把 `html.unescape` 移到剥 HTML 标签之前（会误删 `std::vector&lt;int&gt;` 等教程文本）；③ 禁止给 `detect_ffmpeg_fps_mode` 加 `@lru_cache`（破坏序贯 mock 测试）或给场景命令加 `-loglevel error`；④ 禁止把 `search.js` 改为 `toLocaleLowerCase()`（破坏 `tr-TR` 区域设置）；⑤ 禁止在 `AtlasDocument` 强加 cue 必须严卡章节时间区间（破坏真实跨界/间隙章节）；⑥ 禁止在 `verify_proof_in_file` 强求 `git cat-file -e <sha>`（会因 squash merge 触发 D-001 死锁）。
+
 ## 下一轮夜间审计焦点（供 VPS Hermes DeepSeek + GLM 参考）
 1. 保持黄区修改严格 ≤ 150 行、严禁触碰红区与白名单外文件、新增任何分支必须同步保持 **100.00% 语句与分支覆盖率**。
 2. 优先围绕 M2 新增边界做纯离线对抗压测：URL 混淆/重定向绕过、DNS TOCTOU 残余、`yt-dlp` 异常章节与自动字幕 429 降级、畸形 Podcasting 2.0 JSON/RSS、三态播放器状态切换与导出剥离，新增测试写入独立 `tests/unit/test_nightly_YYYYMMDD.py`（严禁触发真实外网请求）。
-3. 下一阶段 M3（图文杂志视图强化、金句分享图、剪辑 EDL/CSV 与多集合集索引）及桌面安装包 MVP 由白天 Antigravity 在 `dev` 立项推进；开工前先把本审计 PR 合入 `dev`，并确认 `docs/HANDOFF.md` 的 `--verify-proof` 为 `[PASS]`。
+3. 下一阶段 M3（图文杂志视图强化、Canvas 金句分享图、剪辑 EDL/CSV 与多集合集索引）及桌面安装包 MVP 由白天 Antigravity 在 `dev` 立项推进，推进前确认 `docs/HANDOFF.md` 的 `--verify-proof` 与 `--mode ci-dev` 均为 `[PASS]`。
 
 ## 机械验证凭证
-GUARD_PROOF: sha=dc9c506 | code_tree=8cace6eef585ceff | dirty=0 | mode=dev | utc=2026-12-24T05:40:00Z | tests=142 | branch_cov=100% | sig=8b228a774f5f2816
+GUARD_PROOF: sha=0a6c22c | code_tree=946806d46b7831a8 | dirty=0 | mode=dev | utc=2026-12-25T06:23:47Z | tests=160 | branch_cov=100% | sig=aef340226cb3f17b
