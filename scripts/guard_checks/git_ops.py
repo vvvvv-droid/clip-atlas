@@ -49,6 +49,19 @@ def resolve_dev_ref() -> str:
     return f"origin/{branch}"
 
 
+def resolve_env_base_ref(*, quiet: bool = False) -> str | None:
+    """Resolve event-aware GUARD_BASE_REF (PR base / push before), ignoring all-zero SHAs."""
+    candidate = os.environ.get("GUARD_BASE_REF", "").strip()
+    if not candidate or set(candidate) == {"0"}:
+        return None
+    if (
+        run(["git", "rev-parse", "--verify", f"{candidate}^{{commit}}"], quiet=quiet).returncode
+        == 0
+    ):
+        return candidate
+    return None
+
+
 def is_nightly_allowed(rel_path: str) -> bool:
     """Strict allowlist for nightly/* branches: only Yellow src/ and Green tests/+docs."""
     norm = rel_path.replace("\\", "/")

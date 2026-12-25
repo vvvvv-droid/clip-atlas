@@ -11,7 +11,7 @@ FORBIDDEN_HTML_PATTERNS: list[tuple[str, str]] = [
     (r"""(?:href|src|action|data)\s*=\s*['"]?\s*(?:javascript|vbscript)\s*:""", "JS URI forbidden"),
     (r"""(href|src|action|poster|srcset)\s*=\s*['"]?\s*(https?:)?//""", "External URL forbidden"),
     (r"""<meta[^>]*http-equiv\s*=\s*['"]?refresh""", "meta refresh is forbidden"),
-    (r"\bsrcdoc\s*=", "srcdoc attribute is forbidden"),
+    (r"\b(?:srcdoc|ping)\s*=", "srcdoc/ping attribute is forbidden"),
 ]
 FORBIDDEN_CSS_PATTERNS: list[tuple[str, str]] = [
     (r"@import\b", "@import forbidden in offline style.css"),
@@ -32,8 +32,29 @@ _URL_ATTRS = {
     "src",
     "xlink:href",
 }
-_BAD_URL_PREFIXES = ("javascript:", "vbscript:", "data:text/html", "http:", "https:", "//")
-_SRCSET_BAD_RE = re.compile(r"(?:^|,)(?:https?:|//|javascript:|vbscript:|data:text/html)")
+_BAD_URL_PREFIXES = (
+    "javascript:",
+    "vbscript:",
+    "data:text/html",
+    "data:text/javascript",
+    "data:application/javascript",
+    "data:image/svg+xml",
+    "http:",
+    "https:",
+    "//",
+)
+_WEBP_DATA_URI_RE = re.compile(r"data:image/webp;base64,[A-Za-z0-9+/=]+")
+_SRCSET_DESC_RE = re.compile(r"\s+\d+(?:\.\d+)?[wx]\s*$", re.IGNORECASE)
+
+
+def _has_unsafe_srcset(value: str) -> bool:
+    safe_val = _WEBP_DATA_URI_RE.sub("data:image/webp;base64;BLOB", value)
+    for entry in safe_val.split(","):
+        candidate = _SRCSET_DESC_RE.sub("", entry.strip())
+        compact = re.sub(r"[\x00-\x20]+", "", candidate).lower()
+        if compact.startswith(_BAD_URL_PREFIXES):
+            return True
+    return False
 
 
 def _check_style_css(style_css: Path) -> list[str]:
@@ -65,11 +86,11 @@ class _HtmlAuditParser(HTMLParser):
             self.errors.append("HTML security violation in base.html: meta refresh is forbidden")
         for name, value in pairs:
             compact = re.sub(r"[\x00-\x20]+", "", value).lower()
-            if (name.startswith("on") and name[2:]) or name == "srcdoc":
+            if (name.startswith("on") and name[2:]) or name in {"srcdoc", "ping"}:
                 self.errors.append(f"HTML security violation in base.html: {name} attribute")
             elif name in _URL_ATTRS and compact.startswith(_BAD_URL_PREFIXES):
                 self.errors.append(f"HTML security violation in base.html: unsafe {name} URL")
-            elif name == "srcset" and _SRCSET_BAD_RE.search(compact):
+            elif name == "srcset" and _has_unsafe_srcset(value):
                 self.errors.append("HTML security violation in base.html: unsafe srcset URL")
 
     handle_startendtag = handle_starttag

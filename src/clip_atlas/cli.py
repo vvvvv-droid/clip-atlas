@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -9,9 +10,9 @@ from typing import Annotated
 
 import typer
 
-from clip_atlas import __version__
+from clip_atlas import __version__, fs_safety
 from clip_atlas.analyze import detect_ffmpeg_fps_mode
-from clip_atlas.errors import AuditError, ClipAtlasError, InputError
+from clip_atlas.errors import ClipAtlasError, InputError
 from clip_atlas.pipeline import BuildOptions, run_build_pipeline
 from clip_atlas.render import MAX_HTML_BYTES, audit_html
 from clip_atlas.schema import SUBTITLE_EXTS as SUBTITLE_EXTS
@@ -20,6 +21,7 @@ app = typer.Typer(name="clip-atlas", help="Offline-first interactive video/podca
 
 
 def _find_tool_exe(name: str) -> str | None:
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     return shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).resolve().parent))
 
 
@@ -39,11 +41,14 @@ def _probe_tool(name: str, version_flag: str = "--version") -> str:
         )
     except (subprocess.TimeoutExpired, OSError):
         return "ERROR"
+    if proc.returncode != 0:
+        return f"ERROR (exit {proc.returncode})"
     first = (proc.stdout or proc.stderr or "").splitlines()
     return first[0].strip() if first else exe
 
 
 def _route_input(target: str, subtitle: list[Path] | None, *, rss: bool) -> BuildOptions:
+    fs_safety.reject_unsupported_uri_scheme(target)
     if rss or target.lower().startswith(("http://", "https://")):
         return BuildOptions(
             subtitle_paths=subtitle,
@@ -54,6 +59,12 @@ def _route_input(target: str, subtitle: list[Path] | None, *, rss: bool) -> Buil
     if local.suffix.lower() in SUBTITLE_EXTS:
         return BuildOptions(subtitle_paths=[local, *(subtitle or [])])
     return BuildOptions(media_path=local, subtitle_paths=subtitle)
+
+
+def _exit_on_error(prefix: str, exc: ClipAtlasError | OSError) -> typer.Exit:
+    code = exc.exit_code if isinstance(exc, ClipAtlasError) else InputError.exit_code
+    print(f"[{prefix}] {exc}", file=sys.stderr)
+    return typer.Exit(code=code)
 
 
 @app.command()
@@ -69,14 +80,15 @@ def build(
     _episode: Annotated[int, typer.Option("--episode", min=0, help="RSS episode index")] = 0,
 ) -> None:
     """Build an audited single-file interactive HTML book from local media/subtitles or a URL."""
-    base = _route_input(input_target.strip(), subtitle, rss=_rss)
-    opts = replace(base, output_path=output, work_dir=work_dir, title=title)
-    opts = replace(opts, download=_download, episode_index=_episode)
     try:
-        doc = run_build_pipeline(opts)
-    except ClipAtlasError as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
-        raise typer.Exit(code=exc.exit_code) from exc
+        fs_safety.validate_safe_output_path(output)
+        if work_dir is not None:
+            fs_safety.validate_safe_work_dir(work_dir)
+        base = _route_input(input_target.strip(), subtitle, rss=_rss)
+        opts = replace(base, output_path=output, work_dir=work_dir, title=title)
+        doc = run_build_pipeline(replace(opts, download=_download, episode_index=_episode))
+    except (ClipAtlasError, OSError) as exc:
+        raise _exit_on_error("ERROR", exc) from exc
     print(f"[OK] Built {output} (doc_id={doc.doc_id}, chapters={len(doc.chapters)})")
 
 
@@ -84,35 +96,20 @@ def build(
 def audit(html_path: Annotated[Path, typer.Argument(help="Generated HTML file to audit")]) -> None:
     """Run clip-atlas quality gates on an existing single-file HTML."""
     try:
-        if not html_path.is_file():
-            raise InputError(f"HTML file not found: {html_path}")
-        file_size = html_path.stat().st_size
-        if file_size > MAX_HTML_BYTES:
-            raise AuditError(
-                f"HTML file exceeds 2.5 MB limit ({file_size} > {MAX_HTML_BYTES} bytes)."
-            )
-        try:
-            html_text = html_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError as exc:
-            raise AuditError(f"HTML file is not valid UTF-8: {exc}") from exc
-        doc = audit_html(html_text)
-    except ClipAtlasError as exc:
-        print(f"[AUDIT FAILED] {exc}", file=sys.stderr)
-        raise typer.Exit(code=exc.exit_code) from exc
+        doc = audit_html(fs_safety.read_audit_html_text(html_path, MAX_HTML_BYTES))
+    except (ClipAtlasError, OSError) as exc:
+        raise _exit_on_error("AUDIT FAILED", exc) from exc
     print(f"[AUDIT PASS] {html_path.name} (doc_id={doc.doc_id}, cues={len(doc.cues)})")
 
 
 @app.command()
 def doctor() -> None:
     """Check Python, ffmpeg (-fps_mode), ffprobe, node, and yt-dlp availability."""
-    print(f"clip-atlas: {__version__}")
-    print(f"python:     {sys.version.split()[0]}")
+    print(f"clip-atlas: {__version__}\npython:     {sys.version.split()[0]}")
     print(f"ffmpeg:     {_probe_tool('ffmpeg', '-version')}")
     try:
         fps_mode = " ".join(detect_ffmpeg_fps_mode("ffmpeg"))
     except ClipAtlasError:
         fps_mode = "unavailable"
-    print(f"fps_mode:   {fps_mode}")
-    print(f"ffprobe:    {_probe_tool('ffprobe', '-version')}")
-    print(f"node:       {_probe_tool('node', '--version')}")
-    print(f"yt-dlp:     {_probe_tool('yt-dlp', '--version')}")
+    print(f"fps_mode:   {fps_mode}\nffprobe:    {_probe_tool('ffprobe', '-version')}")
+    print(f"node:       {_probe_tool('node', '--version')}\nyt-dlp:     {_probe_tool('yt-dlp')}")

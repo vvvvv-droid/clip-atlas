@@ -5,18 +5,27 @@ import logging
 import shutil
 import socket as socket
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from clip_atlas.errors import ExternalToolError
-from clip_atlas.schema import SUBTITLE_EXTS, MediaBundle, MediaFingerprint, SourceKind
+from clip_atlas.fs_safety import is_safe_filename_token
+from clip_atlas.schema import (
+    MAX_SUBTITLE_BYTES as MAX_SUBTITLE_BYTES,
+)
+from clip_atlas.schema import (
+    SUBTITLE_EXTS,
+    MediaBundle,
+    MediaFingerprint,
+    SourceKind,
+)
 from clip_atlas.sources.chapters import build_raw_chapters as build_raw_chapters
 from clip_atlas.sources.chapters import chapters_from_dicts as chapters_from_dicts
 from clip_atlas.sources.chapters import seconds_to_ms as seconds_to_ms
 from clip_atlas.sources.local import AUDIO_EXTS, VIDEO_EXTS, compute_file_fingerprint
 from clip_atlas.sources.url_guard import optional_http_url as optional_http_url
 from clip_atlas.sources.url_guard import validate_http_url as validate_http_url
+from clip_atlas.toolpath import resolve_safe_binary
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +38,7 @@ SUB_LANG_VARIANTS: dict[str, tuple[str, ...]] = {
 LANG_SEPARATORS = ("-", "_")
 WEB_CHAPTER_KEYS = ("start_time", "end_time")
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
-MAX_MEDIA_FILESIZE = "2G"  # yt-dlp --max-filesize; subtitles use MAX_SUBTITLE_BYTES
-MAX_SUBTITLE_BYTES = 10_485_760
+MAX_MEDIA_FILESIZE = "2G"  # yt-dlp --max-filesize; subtitles use schema.MAX_SUBTITLE_BYTES
 
 
 @dataclass(frozen=True)
@@ -46,7 +54,7 @@ class WebSourceOptions:
 
 
 def _resolve_ytdlp(name: str) -> str:
-    exe = shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).resolve().parent))
+    exe = resolve_safe_binary(name, which_fn=shutil.which, allow_explicit_path=False)
     if not exe:
         raise ExternalToolError(f"Required external binary '{name}' was not found on PATH.")
     return exe
@@ -132,7 +140,7 @@ def _run_ytdlp(cmd: list[str]) -> dict[str, object]:
         raise ExternalToolError(f"yt-dlp failed (exit {proc.returncode}): {proc.stderr.strip()}")
     try:
         payload: object = json.loads(proc.stdout or "")
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ExternalToolError(f"yt-dlp returned invalid JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise ExternalToolError("yt-dlp JSON payload is not an object.")
@@ -180,7 +188,7 @@ def _find_media(work_dir: Path, video_id: str) -> Path:
 
 def _safe_video_id(video_id: str) -> str:
     vid = video_id.strip()
-    if (not vid) or ("/" in vid) or ("\\" in vid) or ("\x00" in vid) or vid in {".", ".."}:
+    if not is_safe_filename_token(vid):
         raise ExternalToolError(f"yt-dlp returned an unsafe video id: {vid!r}")
     return vid
 

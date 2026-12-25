@@ -13,6 +13,33 @@ logger = logging.getLogger(__name__)
 ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 MAX_CONTROL_CODEPOINT = 0x20
 NUMERIC_HOST_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*$")
+BLOCKED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+    ipaddress.IPv6Network("::/96"),
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),
+    ipaddress.IPv6Network("100::/64"),
+    ipaddress.IPv6Network("2001:db8::/32"),
+    ipaddress.IPv6Network("fec0::/10"),
+)
+
+
+def _is_public_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for globally routable unicast IPv4/IPv6 addresses (Py 3.11/3.12 parity)."""
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return _is_public_ip(addr.ipv4_mapped)
+        if any(addr in net for net in BLOCKED_IPV6_NETS):
+            return False
+    return (
+        addr.is_global
+        and not addr.is_private
+        and not addr.is_multicast
+        and not addr.is_reserved
+        and not addr.is_unspecified
+        and not addr.is_loopback
+        and not addr.is_link_local
+    )
 
 
 def _resolves_to_public_addresses(host: str) -> bool:
@@ -31,7 +58,7 @@ def _resolves_to_public_addresses(host: str) -> bool:
             addr = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
         except ValueError:
             return False
-        if not addr.is_global:
+        if not _is_public_ip(addr):
             return False
     return bool(infos)
 
@@ -46,7 +73,7 @@ def _is_private_host(host: str) -> bool:
         if ":" in lowered or "%" in lowered or NUMERIC_HOST_RE.fullmatch(lowered) is not None:
             return True
         return not _resolves_to_public_addresses(lowered)
-    return not addr.is_global
+    return not _is_public_ip(addr)
 
 
 def validate_http_url(url: str) -> str:

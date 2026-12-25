@@ -14,6 +14,7 @@ from clip_atlas.schema import AtlasDocument
 logger = logging.getLogger(__name__)
 
 MIN_NAMED_CHAPTER_RATIO = 0.5
+MAX_CONTROL_CODEPOINT = 0x20
 ATLAS_DATA_RE = re.compile(
     r'<script\s+id="atlas-data"\s+type="application/json">(.*?)</script>',
     re.DOTALL,
@@ -25,47 +26,38 @@ ATLAS_NOTES_RE = re.compile(
 SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
 JSON_SCRIPT_TYPE_RE = re.compile(r"""\btype\s*=\s*["']application/json["']""", re.IGNORECASE)
 MAX_INLINE_JS_SCRIPTS = 5
+FORBIDDEN_ATTRS = frozenset({"srcdoc", "ping"})
 ACTIVE_URI_ATTRS = frozenset(
-    {"href", "src", "action", "data", "xlink:href", "formaction", "poster"}
+    {
+        "href",
+        "src",
+        "action",
+        "data",
+        "xlink:href",
+        "formaction",
+        "poster",
+        "cite",
+        "background",
+        "manifest",
+    }
+)
+EXTERNAL_SRC_TAGS = frozenset(
+    {"script", "iframe", "img", "audio", "video", "source", "embed", "track"}
+)
+EXTERNAL_HREF_TAGS = frozenset({"link", "base"})
+EXTERNAL_ALWAYS_ATTRS = frozenset(
+    {"action", "data", "formaction", "poster", "background", "manifest"}
 )
 ACTIVE_URI_SCHEME_RE = re.compile(
     r"^(?:javascript|vbscript):|"
     r"^data:(?:text/html|text/javascript|application/javascript|image/svg\+xml)",
     re.IGNORECASE,
 )
+EXTERNAL_URL_RE = re.compile(r"^(?:https?:)?//", re.IGNORECASE)
+SRCSET_DESCRIPTOR_RE = re.compile(r"\s+\d+(?:\.\d+)?[wx]\s*$", re.IGNORECASE)
 URI_CONTROL_RE = re.compile(r"[\x00-\x20\u00a0]+")
 WEBP_DATA_URI_RE = re.compile(r"data:image/webp;base64,[A-Za-z0-9+/=]+")
 EXTERNAL_REF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"<script[^>]+src\s*=\s*[\"']?(?:https?:)?//", re.IGNORECASE),
-        "External <script src>",
-    ),
-    (
-        re.compile(r"<link[^>]+href\s*=\s*[\"']?(?:https?:)?//", re.IGNORECASE),
-        "External <link href>",
-    ),
-    (
-        re.compile(
-            r"<(?:iframe|img|audio|video|source|embed|track)[^>]+src\s*=\s*[\"']?(?:https?:)?//",
-            re.IGNORECASE,
-        ),
-        "External media/iframe src",
-    ),
-    (
-        re.compile(
-            r"<(?:object|base|form)[^>]+(?:data|href|action)\s*=\s*[\"']?(?:https?:)?//",
-            re.IGNORECASE,
-        ),
-        "External object/base/form URL",
-    ),
-    (
-        re.compile(r"\b(?:poster|srcset)\s*=\s*[\"']?[^\"'>]*(?:https?:)?//", re.IGNORECASE),
-        "External poster/srcset URL",
-    ),
-    (
-        re.compile(r"<meta[^>]+http-equiv\s*=\s*[\"']?refresh", re.IGNORECASE),
-        "Meta refresh redirect",
-    ),
     (
         re.compile(r"@import\s+(?:url\()?[\"']?(?:https?:)?//", re.IGNORECASE),
         "External CSS @import",
@@ -81,12 +73,19 @@ LOCAL_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\\\[A-Za-z0-9_.\s\\-]+"), "Escaped Windows path"),
     (re.compile(r"\\\\[A-Za-z0-9_.-]+\\[A-Za-z0-9_$-]+"), "UNC path"),
     (
+        re.compile(r"(?<![A-Za-z0-9_:/\\])//[A-Za-z0-9_.-]+/[A-Za-z0-9_$-]+"),
+        "POSIX UNC path",
+    ),
+    (
         re.compile(
             r"(?<![A-Za-z0-9_:/])/(?:Users|home|root|opt|mnt|tmp|var|private|Volumes|etc)/[A-Za-z0-9_.-]+"
         ),
         "POSIX local path",
     ),
-    (re.compile(r"file:///[A-Za-z:/]", re.IGNORECASE), "file:/// URI leak"),
+    (
+        re.compile(r"file://(?:/|[A-Za-z]:|[A-Za-z0-9_.-]+/)", re.IGNORECASE),
+        "file:// URI leak",
+    ),
 )
 GENERIC_CHAPTER_RE = re.compile(r"^(?:chapter|section)\s*\d+$", re.IGNORECASE)
 
@@ -110,6 +109,16 @@ def _check_embedded_json(html_text: str) -> AtlasDocument:
         raise AuditError(f"Invalid AtlasDocument contract in atlas-data: {exc}") from exc
 
 
+def _check_source_url(doc: AtlasDocument) -> None:
+    url = doc.source_url
+    if url is None:
+        return
+    if any(ord(ch) <= MAX_CONTROL_CODEPOINT for ch in url) or not url.lower().startswith(
+        ("http://", "https://")
+    ):
+        raise AuditError(f"Unsafe or non-http(s) source_url in atlas-data: {url!r}")
+
+
 def _check_user_notes_json(html_text: str) -> None:
     matches = list(ATLAS_NOTES_RE.finditer(html_text))
     if len(matches) > 1:
@@ -127,6 +136,27 @@ def _check_user_notes_json(html_text: str) -> None:
         raise AuditError("atlas-user-notes payload must be a JSON object.")
 
 
+def _is_external_url_attr(tag: str, name: str) -> bool:
+    return (
+        name in EXTERNAL_ALWAYS_ATTRS
+        or (name == "src" and tag in EXTERNAL_SRC_TAGS)
+        or (name == "href" and tag in EXTERNAL_HREF_TAGS)
+    )
+
+
+def _validate_srcset(value: str) -> None:
+    safe_val = WEBP_DATA_URI_RE.sub("data:image/webp;base64;BLOB", value)
+    for entry in safe_val.split(","):
+        candidate = SRCSET_DESCRIPTOR_RE.sub("", entry.strip())
+        normalized = URI_CONTROL_RE.sub("", candidate).lower()
+        if not normalized:
+            continue
+        if ACTIVE_URI_SCHEME_RE.match(normalized):
+            raise AuditError("Active script/data URI in srcset attribute.")
+        if EXTERNAL_URL_RE.match(normalized):
+            raise AuditError("External dependency forbidden in single-file HTML: srcset URL")
+
+
 class _MarkupSafetyParser(HTMLParser):
     """Validate real HTML tags/attributes while strictly matching script/style stack."""
 
@@ -137,7 +167,11 @@ class _MarkupSafetyParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"script", "style"}:
             self.open_blocks.append(tag)
-        self._validate_attrs(attrs)
+        if tag == "meta" and any(
+            n == "http-equiv" and v is not None and v.strip().lower() == "refresh" for n, v in attrs
+        ):
+            raise AuditError("External dependency forbidden in single-file HTML: Meta refresh")
+        self._validate_attrs(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in {"script", "style"}:
@@ -145,16 +179,26 @@ class _MarkupSafetyParser(HTMLParser):
                 raise AuditError(f"Unmatched closing </{tag}> tag detected.")
             self.open_blocks.pop()
 
-    def _validate_attrs(self, attrs: list[tuple[str, str | None]]) -> None:
+    def _validate_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         for name, value in attrs:
             if name.startswith("on"):
                 raise AuditError(f"Inline HTML event handler attribute detected: {name}")
-            if name in ACTIVE_URI_ATTRS and value is not None:
-                normalized = URI_CONTROL_RE.sub("", value).lower()
-                if ACTIVE_URI_SCHEME_RE.match(normalized):
-                    raise AuditError(
-                        "Active script/data URI in HTML attribute after entity normalization."
-                    )
+            if name in FORBIDDEN_ATTRS:
+                raise AuditError(f"Forbidden HTML attribute detected: {name}")
+            if value is None:
+                continue
+            if name == "srcset":
+                _validate_srcset(value)
+                continue
+            normalized = URI_CONTROL_RE.sub("", value).lower()
+            if name in ACTIVE_URI_ATTRS and ACTIVE_URI_SCHEME_RE.match(normalized):
+                raise AuditError(
+                    "Active script/data URI in HTML attribute after entity normalization."
+                )
+            if _is_external_url_attr(tag, name) and EXTERNAL_URL_RE.match(normalized):
+                raise AuditError(
+                    f"External dependency forbidden in single-file HTML: <{tag} {name}>"
+                )
 
 
 def _check_markup_xss(html_text: str) -> None:
@@ -196,15 +240,20 @@ def audit_html(html_text: str) -> AtlasDocument:
         raise AuditError("Generated HTML is missing <!DOCTYPE html> declaration.")
 
     doc = _check_embedded_json(html_text)
+    _check_source_url(doc)
     _check_user_notes_json(html_text)
     _check_markup_xss(html_text)
     _check_chapters_quality(doc)
 
-    html_without_data = ATLAS_DATA_RE.sub(
+    html_without_json = ATLAS_DATA_RE.sub(
         '<script id="atlas-data" type="application/json">{}</script>', html_text
     )
+    html_without_json = ATLAS_NOTES_RE.sub(
+        '<script id="atlas-user-notes" type="application/json">{}</script>', html_without_json
+    )
+    html_without_json = WEBP_DATA_URI_RE.sub("data:image/webp;base64,BLOB", html_without_json)
     for pattern, label in EXTERNAL_REF_PATTERNS:
-        if pattern.search(html_without_data):
+        if pattern.search(html_without_json):
             raise AuditError(f"External dependency forbidden in single-file HTML: {label}")
 
     text_without_blobs = WEBP_DATA_URI_RE.sub("data:image/webp;base64,BLOB", html_text)

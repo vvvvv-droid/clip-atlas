@@ -30,7 +30,7 @@ def update_circuit_breaker(branch: str, *, passed: bool) -> int:
     data = _read_attempts()
     data[branch] = 0 if passed else data.get(branch, 0) + 1
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8", newline="\n")
     return data[branch]
 
 

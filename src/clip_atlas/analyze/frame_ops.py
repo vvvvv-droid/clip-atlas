@@ -26,19 +26,27 @@ def _compute_phash(raw_bytes: bytes) -> str:
         return str(imagehash.phash(img))
 
 
-def _dedupe_by_phash(frames: list[RawFrame]) -> list[RawFrame]:
+def _dedupe_by_phash(
+    frames: list[RawFrame], *, preserve_chapter_anchors: bool = False
+) -> list[RawFrame]:
     kept: list[RawFrame] = []
     kept_ints: list[int] = []
+    covered_chapters: set[int] = set()
     for frame in frames:
+        is_anchor = preserve_chapter_anchors and frame.chapter_id not in covered_chapters
         try:
             curr_val = int(frame.phash, 16)
         except ValueError:
             kept.append(frame)
+            covered_chapters.add(frame.chapter_id)
             continue
-        if any((curr_val ^ prev).bit_count() <= PHASH_DUPLICATE_DISTANCE for prev in kept_ints):
+        if not is_anchor and any(
+            (curr_val ^ prev).bit_count() <= PHASH_DUPLICATE_DISTANCE for prev in kept_ints
+        ):
             continue
         kept.append(frame)
         kept_ints.append(curr_val)
+        covered_chapters.add(frame.chapter_id)
     return kept
 
 
@@ -95,7 +103,9 @@ def build_scene_command(
 ) -> list[str]:
     return [
         exe,
+        "-nostdin",
         "-hide_banner",
+        "-nostats",
         "-i",
         str(media_path),
         "-vf",
@@ -110,6 +120,7 @@ def build_scene_command(
 def build_single_command(exe: str, media_path: Path, sec: float, out_file: Path) -> list[str]:
     return [
         exe,
+        "-nostdin",
         "-hide_banner",
         "-loglevel",
         "error",

@@ -18,6 +18,7 @@ PROOF_REGEX = re.compile(
     r"branch_cov=(?P<cov>\S+)\s*\|\s*"
     r"sig=(?P<sig>[0-9a-f]{16})"
 )
+SHA_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def compute_code_tree_hash(*, quiet: bool = True) -> str:
@@ -35,6 +36,11 @@ def compute_proof_signature(code_tree: str, dirty: int, mode: str, tests: str, c
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def extract_pytest_passed_count(pytest_out: str) -> int | None:
+    passed_matches = re.findall(r"(\d+)\s+passed", pytest_out)
+    return int(passed_matches[-1]) if passed_matches else None
+
+
 def _check_code_tree_cleanliness() -> list[str]:
     status = run(["git", "status", "--porcelain", "--", *CODE_TREE_TARGETS], quiet=True)
     if status.returncode != 0:
@@ -44,10 +50,16 @@ def _check_code_tree_cleanliness() -> list[str]:
     return []
 
 
-def _check_proof_metrics(tests: str, cov: str, min_cov: int | None) -> list[str]:
+def _check_proof_metrics(
+    tests: str, cov: str, min_cov: int | None, expected_tests: int | None
+) -> list[str]:
     errs: list[str] = []
     if not tests.isdigit() or int(tests) <= 0:
         errs.append(f"GUARD_PROOF has invalid tests count '{tests}'")
+    elif expected_tests is not None and int(tests) != expected_tests:
+        errs.append(
+            f"GUARD_PROOF tests={tests} does not match actual pytest run ({expected_tests})"
+        )
     if min_cov is not None:
         cov_num = int(cov[:-1]) if cov.endswith("%") and cov[:-1].isdigit() else -1
         if cov_num < min_cov:
@@ -61,6 +73,7 @@ def verify_proof_in_file(
     expected_code_tree: str | None = None,
     expected_modes: set[str] | None = None,
     min_cov: int | None = None,
+    expected_tests: int | None = None,
 ) -> list[str]:
     if not doc_path.exists():
         return [f"Proof document not found: {doc_path}"]
@@ -69,16 +82,14 @@ def verify_proof_in_file(
     if not matches:
         return [f"No canonical v3 GUARD_PROOF found in {doc_path}"]
     m = matches[-1]
-    dirty = int(m.group("dirty"))
-    code_tree = m.group("code_tree")
-    mode = m.group("mode")
-    tests = m.group("tests")
-    cov = m.group("cov")
-    sig = m.group("sig")
+    sha, dirty, code_tree = m.group("sha"), int(m.group("dirty")), m.group("code_tree")
+    mode, tests, cov, sig = m.group("mode"), m.group("tests"), m.group("cov"), m.group("sig")
     errors: list[str] = []
     if dirty != 0:
         errors.append(f"GUARD_PROOF has dirty={dirty} (must be 0)")
-    errors.extend(_check_proof_metrics(tests, cov, min_cov))
+    if not SHA_HEX_RE.fullmatch(sha):
+        errors.append(f"GUARD_PROOF has invalid commit sha '{sha}' (expected 7-40 hex chars)")
+    errors.extend(_check_proof_metrics(tests, cov, min_cov, expected_tests))
     if expected_modes is not None and mode not in expected_modes:
         errors.append(f"GUARD_PROOF mode '{mode}' not allowed (expected {sorted(expected_modes)})")
     expected_sig = compute_proof_signature(code_tree, dirty, mode, tests, cov)
@@ -126,9 +137,9 @@ def build_guard_proof(mode: str, pytest_out: str) -> str:
     sha = run(["git", "rev-parse", "--short", "HEAD"], quiet=True).stdout.strip() or "uncommitted"
     dirty = 1 if run(["git", "status", "--porcelain"], quiet=True).stdout.strip() else 0
     code_tree = compute_code_tree_hash(quiet=True)
-    passed_matches = re.findall(r"(\d+)\s+passed", pytest_out)
+    passed = extract_pytest_passed_count(pytest_out)
     cov_matches = re.findall(r"TOTAL\s+.*?(\d+%)", pytest_out)
-    passed_count = passed_matches[-1] if passed_matches else "?"
+    passed_count = str(passed) if passed is not None else "?"
     cov_pct = cov_matches[-1] if cov_matches else "?"
     utc_now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     sig = compute_proof_signature(code_tree, dirty, mode, passed_count, cov_pct)

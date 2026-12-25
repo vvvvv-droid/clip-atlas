@@ -32,7 +32,7 @@ check_branch() {
 }
 
 FOUND_REF=0
-while read -r local_ref local_sha remote_ref _remote_sha; do
+while read -r local_ref local_sha remote_ref remote_sha; do
   [ -z "${local_ref:-}" ] && continue
   FOUND_REF=1
   if [ "$local_sha" = "$ZERO_SHA" ]; then
@@ -40,7 +40,11 @@ while read -r local_ref local_sha remote_ref _remote_sha; do
     continue
   fi
   TARGET_BRANCH="${remote_ref#refs/heads/}"
-  check_branch "$TARGET_BRANCH"
+  if [ -n "${remote_sha:-}" ] && [ "$remote_sha" != "$ZERO_SHA" ]; then
+    GUARD_BASE_REF="$remote_sha" check_branch "$TARGET_BRANCH"
+  else
+    check_branch "$TARGET_BRANCH"
+  fi
 done
 
 if [ "$FOUND_REF" -eq 0 ]; then

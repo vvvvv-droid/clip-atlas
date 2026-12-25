@@ -5,6 +5,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, Template
 
+from clip_atlas.fs_safety import validate_safe_output_path
 from clip_atlas.render.auditor import MAX_HTML_BYTES as MAX_HTML_BYTES
 from clip_atlas.render.auditor import _MarkupSafetyParser as _MarkupSafetyParser
 from clip_atlas.render.auditor import audit_html as audit_html
@@ -53,6 +54,7 @@ def render_html(doc: AtlasDocument, output_path: Path | None = None) -> str:
     )
     audit_html(html)
     if output_path is not None:
+        validate_safe_output_path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(html, encoding="utf-8")
+        output_path.write_text(html, encoding="utf-8", newline="\n")
     return html

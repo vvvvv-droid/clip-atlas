@@ -183,7 +183,9 @@
     if (themeBtn) themeBtn.addEventListener("click", () => { const lt = document.documentElement.dataset.theme !== "light"; document.documentElement.dataset.theme = lt ? "light" : ""; themeBtn.textContent = lt ? "暗夜" : "纸感"; themeBtn.classList.toggle("active", lt); });
     if (copyBtn) copyBtn.addEventListener("click", () => {
       const md = CA.notes.buildMarkdownSummary(doc, notesStore);
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") navigator.clipboard.writeText(md).then(() => CA.player.updateStatus("已复制 Markdown 笔记到剪贴板。"), () => {});
+      const fail = () => CA.player.updateStatus("复制失败：当前环境限制剪贴板权限，请使用“导出批注”保存。");
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") navigator.clipboard.writeText(md).then(() => CA.player.updateStatus("已复制 Markdown 笔记到剪贴板。"), fail);
+      else fail();
     });
   }
   function jumpToChapter(ch, view) {

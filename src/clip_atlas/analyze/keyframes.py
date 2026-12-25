@@ -4,7 +4,6 @@ import logging
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -32,6 +31,7 @@ from clip_atlas.analyze.frame_ops import _dedupe_by_phash as _dedupe_by_phash
 from clip_atlas.analyze.frame_ops import _thin_temporal_bursts as _thin_temporal_bursts
 from clip_atlas.errors import ExternalToolError
 from clip_atlas.schema import Chapter, Keyframe
+from clip_atlas.toolpath import resolve_safe_binary
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +41,7 @@ _select_within_cap = select_within_cap
 
 
 def resolve_ffmpeg(ffmpeg_bin: str = "ffmpeg") -> str:
-    candidate = Path(ffmpeg_bin)
-    if candidate.is_file():
-        return str(candidate)
-    sibling_dir = str(Path(sys.executable).resolve().parent)
-    found = shutil.which(ffmpeg_bin) or shutil.which(ffmpeg_bin, path=sibling_dir)
+    found = resolve_safe_binary(ffmpeg_bin, which_fn=shutil.which)
     if not found:
         raise ExternalToolError(f"Required external binary '{ffmpeg_bin}' was not found on PATH.")
     return found
@@ -170,7 +166,11 @@ def finalize_keyframes(
         fallback = _fallback_uniform_frames(media_path, targets, duration_ms, ffmpeg_bin)
         combined = sorted([*deduped, *fallback], key=lambda f: f.timestamp_ms)
         min_needed = max(1, len(chapters))
-        deduped = _dedupe_by_phash(combined) if len(combined) > min_needed else combined
+        deduped = (
+            _dedupe_by_phash(combined, preserve_chapter_anchors=bool(chapters))
+            if len(combined) > min_needed
+            else combined
+        )
     return sorted(deduped, key=lambda f: f.timestamp_ms)
 
 
