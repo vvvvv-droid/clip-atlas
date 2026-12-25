@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ClipAtlas Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234285F4'/%3E%3Cstop offset='1' stop-color='%231557B0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='3' y='3' width='58' height='58' rx='15' fill='url(%23g)'/%3E%3Cpath d='M16 15.5c0-1.4 1.5-2.2 2.7-1.5l12.6 7.5c1.1.7 1.1 2.3 0 3l-12.6 7.5c-1.2.7-2.7-.1-2.7-1.5v-15z' fill='%23fff'/%3E%3Crect x='36' y='19' width='3.8' height='9' rx='1.9' fill='%23C2E7FF'/%3E%3Crect x='42' y='15' width='3.8' height='16.5' rx='1.9' fill='%23fff'/%3E%3Crect x='48' y='20' width='3.8' height='7' rx='1.9' fill='%23C2E7FF'/%3E%3Crect x='15' y='38.5' width='36' height='5' rx='2.5' fill='%23fff'/%3E%3Crect x='15' y='46.5' width='25.5' height='4.2' rx='2.1' fill='%23C2E7FF'/%3E%3Crect x='43' y='46.5' width='8' height='4.2' rx='2.1' fill='%23A8C7FA'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Minimal Google Material 3 Top App Bar -->
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="34" height="34">
+            <defs>
+              <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#4285F4"/>
+                <stop offset="0.55" stop-color="#1A73E8"/>
+                <stop offset="1" stop-color="#1557B0"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#brandGrad)"/>
+            <path d="M16 15.5c0-1.4 1.5-2.2 2.7-1.5l12.6 7.5c1.1.7 1.1 2.3 0 3l-12.6 7.5c-1.2.7-2.7-.1-2.7-1.5v-15z" fill="#FFFFFF"/>
+            <rect x="36" y="19" width="3.8" height="9" rx="1.9" fill="#C2E7FF"/>
+            <rect x="42" y="15" width="3.8" height="16.5" rx="1.9" fill="#FFFFFF"/>
+            <rect x="48" y="20" width="3.8" height="7" rx="1.9" fill="#C2E7FF"/>
+            <rect x="15" y="38.5" width="36" height="5" rx="2.5" fill="#FFFFFF"/>
+            <rect x="15" y="46.5" width="25.5" height="4.2" rx="2.1" fill="#C2E7FF"/>
+            <rect x="43" y="46.5" width="8" height="4.2" rx="2.1" fill="#A8C7FA"/>
+          </svg>
+        </div>
+        <span class="brand-title">ClipAtlas</span>
+        <span class="perf-pill" id="hw-badge" title="当前推理设备、延迟与内存占用" data-testid="perf-pill">
+          <span class="perf-dot" id="perf-dot" aria-hidden="true"></span>
+          <span id="hw-badge-text">Studio</span>
+        </span>
+      </div>
+
+      <!-- 2 Centered Material 3 Segmented Tabs -->
+      <nav class="segmented-tabs" role="tablist" aria-label="主要功能">
+        <button
+          id="tab-btn-live"
+          class="seg-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-live"
+          data-tab="live"
+          data-testid="tab-live"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/>
+          </svg>
+          <span>实时翻译</span>
+        </button>
+        <button
+          id="tab-btn-atlas"
+          class="seg-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-atlas"
+          data-tab="atlas"
+          data-testid="tab-atlas"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM9 4h2v5l-1-.75L9 9V4zm9 16H6V4h1v9l3-2.25L13 13V4h5v16z"/>
+          </svg>
+          <span>目录书制作</span>
+        </button>
+      </nav>
+
+      <!-- Quiet Right Icon Buttons -->
+      <div class="top-actions">
+        <button
+          id="theme-toggle-btn"
+          class="icon-btn"
+          type="button"
+          title="切换深色/浅色主题"
+          aria-label="切换深色/浅色主题"
+          data-testid="theme-toggle"
+        >
+          <svg id="icon-moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/>
+          </svg>
+          <svg id="icon-sun" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0V3a1 1 0 0 1 1-1zm0 17a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1zM4.22 5.64a1 1 0 0 1 1.41 0l1.42 1.41a1 1 0 1 1-1.42 1.42L4.22 7.05a1 1 0 0 1 0-1.41zm12.73 12.73a1 1 0 0 1 1.41 0l1.42 1.41a1 1 0 0 1-1.42 1.42l-1.41-1.42a1 1 0 0 1 0-1.41zM2 12a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H3a1 1 0 0 1-1-1zm17 0a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2h-2a1 1 0 0 1-1-1zM5.64 19.78a1 1 0 0 1 0-1.41l1.41-1.42a1 1 0 0 1 1.42 1.42l-1.42 1.41a1 1 0 0 1-1.41 0zM18.36 7.05a1 1 0 0 1 0-1.41l1.41-1.42a1 1 0 1 1 1.42 1.42l-1.42 1.41a1 1 0 0 1-1.41 0z"/>
+          </svg>
+        </button>
+        <button
+          id="settings-open-btn"
+          class="icon-btn"
+          type="button"
+          title="设置"
+          aria-label="打开设置"
+          data-testid="settings-open"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.37 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.57 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- ==================== TAB 1: 实时翻译 ==================== -->
+      <section
+        id="panel-live"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-btn-live"
+        data-testid="panel-live"
+      >
+        <!-- Hero Control Card -->
+        <div class="md-card hero-card">
+          <div class="hero-actions-row">
+            <div class="hero-cta-group">
+              <button
+                id="live-toggle-btn"
+                class="btn btn-hero btn-primary"
+                type="button"
+                title="开始或停止实时翻译 (Alt+Shift+T)"
+                data-testid="live-toggle-btn"
+              >
+                <svg id="live-btn-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M8 5.14v14l11-7-11-7z"/>
+                </svg>
+                <svg id="live-btn-icon-stop" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+                </svg>
+                <span id="live-toggle-label">开始实时翻译</span>
+              </button>
+
+              <button
+                id="overlay-toggle-btn"
+                class="btn btn-tonal"
+                type="button"
+                title="显示或隐藏悬浮字幕窗 (Alt+Shift+S)"
+                data-testid="overlay-toggle-btn"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 14H5V6h14v12zm-8-2h6v-3h-6v3z"/>
+                </svg>
+                <span>悬浮字幕窗</span>
+              </button>
+
+              <button
+                id="overlay-lock-btn"
+                class="btn btn-outlined btn-lock"
+                type="button"
+                aria-pressed="false"
+                title="切换悬浮字幕鼠标穿透锁定 (Alt+Shift+L)"
+                data-testid="overlay-lock-btn"
+              >
+                <svg id="lock-icon-open" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M18 8h-1V6c0-2.76-2.24-5-5-5a4.992 4.992 0 0 0-4.9 4h2.08A3 3 0 0 1 15 6v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm0 12H6V10h12v10zm-6-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
+                </svg>
+                <svg id="lock-icon-closed" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 1 1 6 0v2H9V6zm3 11a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/>
+                </svg>
+                <span id="overlay-lock-label">穿透锁</span>
+              </button>
+
+              <button
+                id="demo-live-btn"
+                class="btn btn-outlined"
+                type="button"
+                title="一键运行真实英文原声语音识别与实时中文字幕演示"
+                data-testid="demo-live-btn"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/>
+                </svg>
+                <span id="demo-live-label">真实演示 (3B1B)</span>
+              </button>
+            </div>
+
+            <!-- Live Status Chip + Google-Meet-style 5-bar Audio Equalizer -->
+            <div class="status-chip is-ready" id="live-status-chip" role="status" aria-live="polite" data-testid="live-status">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span class="eq-meter" id="live-meter" aria-hidden="true" data-testid="live-meter">
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+              </span>
+              <span id="live-status-text">就绪 · 监听系统音频</span>
+            </div>
+          </div>
+
+          <!-- Model Downloading / Loading Progress Banner -->
+          <div class="model-progress-banner hidden" id="model-progress-banner" role="status" aria-live="polite" data-testid="model-progress-banner">
+            <div class="model-progress-head">
+              <span id="model-progress-text">正在加载语音识别模型…</span>
+            </div>
+            <div class="md-linear-progress"></div>
+          </div>
+
+          <!-- Gentle Silence Hint (>5s silence during live capture) -->
+          <div class="silence-hint hidden" id="silence-hint" role="status" aria-live="polite" data-testid="silence-hint">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+              <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+            </svg>
+            <span id="silence-hint-text">未检测到系统声音，请确认英文视频正在当前输出设备播放</span>
+          </div>
+
+          <div class="hero-divider" aria-hidden="true"></div>
+
+          <!-- Single Clean Config Row -->
+          <div class="config-row">
+            <div class="inline-field">
+              <label class="inline-field-label" for="device-select">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+                </svg>
+                <span>音频来源</span>
+              </label>
+              <select id="device-select" class="md-select" aria-label="音频来源" data-testid="device-select">
+                <option value="">系统声音 (边看视频边翻)</option>
+              </select>
+              <button
+                id="refresh-devices-btn"
+                class="icon-btn icon-btn-sm"
+                type="button"
+                title="刷新音频设备"
+                aria-label="刷新音频设备"
+              >
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+                </svg>
+              </button>
+            </div>
+
+            <div class="inline-field">
+              <label class="inline-field-label" for="translator-select">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.92 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.987 7.987 0 0 1 5.08 16zm2.95-8H5.08a7.987 7.987 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z"/>
+                </svg>
+                <span>翻译引擎</span>
+              </label>
+              <select id="translator-select" class="md-select" aria-label="翻译引擎" data-testid="translator-select">
+                <option value="free">免配置增强直译 (推荐)</option>
+                <option value="ollama">本地 Ollama</option>
+                <option value="openai">AI 大模型 / 本地 MT</option>
+                <option value="passthrough">仅英文字幕</option>
+              </select>
+            </div>
+
+            <div class="inline-field">
+              <label class="inline-field-label" for="style-select">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2l2.4 5.2L20 9.6l-5.6 2.4L12 17.2 9.6 12 4 9.6l5.6-2.4L12 2zm7 12l1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2L19 14z"/>
+                </svg>
+                <span>字幕风格</span>
+              </label>
+              <select id="style-select" class="md-select" aria-label="字幕翻译风格" data-testid="style-select">
+                <option value="colloquial">口语字幕</option>
+                <option value="tech_podcast">科技播客</option>
+                <option value="academic">学术严谨</option>
+                <option value="concise">极简快读</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Bilingual Stream Card -->
+        <div class="md-card stream-card">
+          <div class="stream-header">
+            <div class="stream-header-left">
+              <h2 class="stream-title">实时双语字幕</h2>
+              <span class="count-pill" id="segment-count">0 句</span>
+            </div>
+
+            <div class="stream-header-tools">
+              <button
+                id="quick-pace-btn"
+                class="pace-quick-chip"
+                type="button"
+                title="点击切换悬浮字幕阅读节奏 (实时 / 标准 / 慢读)"
+                data-testid="quick-pace-btn"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                  <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/>
+                </svg>
+                <span id="quick-pace-label">节奏: 实时</span>
+              </button>
+
+              <div class="feed-search-wrap">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                  <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+                </svg>
+                <input
+                  id="feed-search-input"
+                  class="feed-search-input"
+                  type="text"
+                  placeholder="搜索字幕…"
+                  aria-label="搜索实时字幕"
+                  autocomplete="off"
+                  data-testid="feed-search-input"
+                >
+                <button
+                  id="feed-search-clear"
+                  class="feed-search-clear hidden"
+                  type="button"
+                  aria-label="清空搜索"
+                >×</button>
+              </div>
+
+              <button
+                id="feed-star-filter"
+                class="star-filter-chip"
+                type="button"
+                aria-pressed="false"
+                title="仅查看已标星的重点字幕"
+                data-testid="feed-star-filter"
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                  <path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>
+                </svg>
+                <span id="feed-star-filter-label">仅看星标</span>
+              </button>
+
+              <button
+                id="autoscroll-btn"
+                class="btn btn-text btn-xs"
+                type="button"
+                aria-pressed="true"
+                title="收到新字幕时自动滚动到底部"
+              >
+                自动滚动: 开
+              </button>
+            </div>
+          </div>
+
+          <div class="stream-feed-stage">
+            <div class="stream-feed" id="live-feed" aria-live="polite" data-testid="live-feed">
+              <div class="empty-state" id="live-empty-state">
+                <div class="empty-illustration" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-9 9H6v-1.5h5V13zm7 3H6v-1.5h12V16zm0-3h-5v-1.5h5V13zm-3-3H6V8.5h9V10z"/>
+                  </svg>
+                </div>
+                <p class="empty-title">边看英文视频，边看中文字幕</p>
+                <p class="empty-desc">
+                  播放任意英文视频（YouTube / B站 / 本地播放器），点击「开始实时翻译」或按 <kbd class="inline-kbd">Alt+Shift+T</kbd> 实时显示中文字幕；双击字幕可校对，星标可收藏重点。
+                </p>
+              </div>
+
+              <div class="empty-filter-state hidden" id="feed-filter-empty">
+                <p>没有匹配的字幕条目</p>
+              </div>
+            </div>
+
+            <!-- Floating MD3 "Back to Bottom" Pill -->
+            <button
+              id="scroll-bottom-pill"
+              class="scroll-bottom-pill hidden"
+              type="button"
+              data-testid="scroll-bottom-pill"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/>
+              </svg>
+              <span>回到底部</span>
+            </button>
+          </div>
+
+          <!-- Inline Export Success Banner -->
+          <div class="export-banner hidden" id="live-export-banner" data-testid="live-export-banner">
+            <div class="export-banner-info">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+                <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.6 12l1.4-1.4 2.8 2.8 5.2-5.2 1.4 1.4-6.6 6.6z"/>
+              </svg>
+              <span id="live-export-text">交互目录书已生成</span>
+            </div>
+            <div class="export-banner-actions">
+              <button class="btn-banner" type="button" id="live-export-preview-btn">在应用内预览</button>
+              <button class="btn-banner" type="button" id="live-export-browser-btn">浏览器打开</button>
+              <button class="btn-banner" type="button" id="live-export-folder-btn">打开文件夹</button>
+            </div>
+          </div>
+
+          <!-- Bottom Action Bar (visible when lines exist) -->
+          <div class="stream-footer hidden" id="live-footer" data-testid="live-footer">
+            <button
+              id="export-atlas-btn"
+              class="btn btn-primary btn-sm"
+              type="button"
+              data-testid="export-atlas-btn"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-1 14H7v-2h10v2zm0-4H7v-2h10v2zm0-4H7V6h10v2z"/>
+              </svg>
+              <span>保存为交互目录书 (HTML)</span>
+            </button>
+            <div class="stream-footer-actions">
+              <button
+                id="retranslate-all-btn"
+                class="btn btn-tonal btn-sm"
+                type="button"
+                title="结合前后文滑动窗口重新润色本场未手动校对的字幕"
+                data-testid="retranslate-all-btn"
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                  <path d="M12 2l2.4 5.2L20 9.6l-5.6 2.4L12 17.2 9.6 12 4 9.6l5.6-2.4L12 2zm7 12l1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2L19 14z"/>
+                </svg>
+                <span id="retranslate-all-label">润色全部字幕</span>
+              </button>
+              <button id="export-srt-btn" class="btn btn-outlined btn-sm" type="button" data-testid="export-srt-btn">
+                导出 SRT
+              </button>
+              <button id="export-md-btn" class="btn btn-outlined btn-sm" type="button" data-testid="export-md-btn">
+                导出 Markdown
+              </button>
+              <button id="copy-subtitles-btn" class="btn btn-outlined btn-sm" type="button" data-testid="copy-subtitles-btn">
+                复制双语
+              </button>
+              <button id="clear-live-btn" class="btn btn-text btn-sm" type="button" data-testid="clear-live-btn">
+                清空
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: 目录书制作 ==================== -->
+      <section
+        id="panel-atlas"
+        class="tab-panel atlas-panel hidden"
+        role="tabpanel"
+        aria-labelledby="tab-btn-atlas"
+        data-testid="panel-atlas"
+      >
+        <div class="md-card atlas-card">
+          <div class="atlas-heading">
+            <h2>一键生成交互式视频目录书</h2>
+            <p>拖放本地视频与字幕文件，或粘贴 YouTube / B站 / 播客 RSS 链接，生成可全文检索的单文件 HTML 目录书。</p>
+          </div>
+
+          <!-- Clean 3-Step Indicator -->
+          <ol class="atlas-steps" id="atlas-steps" data-testid="atlas-steps">
+            <li class="atlas-step is-active" data-step="1">
+              <span class="step-num">1</span>
+              <span>选择视频 / 链接</span>
+            </li>
+            <li class="step-line" aria-hidden="true"></li>
+            <li class="atlas-step" data-step="2">
+              <span class="step-num">2</span>
+              <span>配置字幕与选项</span>
+            </li>
+            <li class="step-line" aria-hidden="true"></li>
+            <li class="atlas-step" data-step="3">
+              <span class="step-num">3</span>
+              <span>生成与预览</span>
+            </li>
+          </ol>
+
+          <!-- Drag-and-Drop Source Card -->
+          <div class="atlas-dropzone" id="atlas-dropzone" data-testid="atlas-dropzone">
+            <div class="dropzone-hint" id="dropzone-hint">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
+                <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/>
+              </svg>
+              <span>将本地视频 / 音频或 .srt / .vtt 字幕拖放到此处，或直接粘贴在线链接</span>
+            </div>
+
+            <div class="atlas-input-bar">
+              <input
+                id="atlas-input"
+                type="text"
+                placeholder="粘贴 YouTube / B站 / 播客 RSS 链接，或选择本地视频/字幕路径..."
+                autocomplete="off"
+                data-testid="atlas-input"
+              >
+              <button id="pick-media-btn" class="btn btn-tonal btn-sm" type="button" data-testid="pick-media-btn">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/>
+                </svg>
+                <span>选择本地视频/字幕</span>
+              </button>
+              <input id="browser-media-fallback" type="file" class="hidden" accept=".mp4,.mkv,.webm,.mov,.mp3,.m4a,.wav,.vtt,.srt,.ass">
+            </div>
+
+            <div class="atlas-sub-row" id="atlas-subtitle-row">
+              <button id="pick-subs-btn" class="btn btn-outlined btn-sm" type="button">
+                + 添加外挂字幕 (.vtt / .srt)
+              </button>
+              <div id="selected-subs-chips" class="atlas-sub-row"></div>
+            </div>
+          </div>
+
+          <div class="chip-row">
+            <button
+              id="chip-download"
+              class="filter-chip"
+              type="button"
+              aria-pressed="false"
+              data-testid="chip-download"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>
+              </svg>
+              <span>含字幕/离线归档 (--download)</span>
+            </button>
+
+            <button
+              id="chip-rss"
+              class="filter-chip"
+              type="button"
+              aria-pressed="false"
+              data-testid="chip-rss"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M6.18 15.64a2.18 2.18 0 1 1 0 4.36 2.18 2.18 0 0 1 0-4.36zM4 4.44v2.83c7.03 0 12.73 5.7 12.73 12.73h2.83c0-8.59-6.97-15.56-15.56-15.56zm0 5.66v2.83c3.9 0 7.07 3.17 7.07 7.07h2.83c0-5.47-4.43-9.9-9.9-9.9z"/>
+              </svg>
+              <span>播客 RSS</span>
+            </button>
+          </div>
+
+          <input
+            id="atlas-title-input"
+            class="atlas-title-input"
+            type="text"
+            placeholder="自定义目录书标题（留空则自动识别）"
+            autocomplete="off"
+          >
+
+          <div class="atlas-submit-row">
+            <button
+              id="atlas-build-btn"
+              class="btn btn-hero btn-primary"
+              type="button"
+              data-testid="atlas-build-btn"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/>
+              </svg>
+              <span>一键生成目录书</span>
+            </button>
+          </div>
+
+          <!-- Progress Indicator -->
+          <div class="progress-wrap hidden" id="atlas-progress" aria-live="polite">
+            <div class="md-linear-progress"></div>
+            <span class="progress-label" id="atlas-progress-text">正在提取字幕与章节，生成交互目录书…</span>
+          </div>
+
+          <!-- Atlas Result Card -->
+          <div class="atlas-result-card hidden" id="atlas-result-card" data-testid="atlas-result-card">
+            <div class="atlas-result-head">
+              <div class="result-check-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/>
+                </svg>
+              </div>
+              <div>
+                <h3 class="atlas-result-title" id="atlas-result-title">目录书生成完成</h3>
+                <div class="atlas-result-meta" id="atlas-result-meta"></div>
+              </div>
+            </div>
+            <div class="atlas-result-actions">
+              <button id="atlas-preview-btn" class="btn btn-primary btn-sm" type="button">在应用内预览</button>
+              <button id="atlas-browser-btn" class="btn btn-tonal btn-sm" type="button">浏览器打开</button>
+              <button id="atlas-folder-btn" class="btn btn-outlined btn-sm" type="button">打开所在文件夹</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== Settings Slide-Over Drawer ==================== -->
+  <div class="drawer-backdrop" id="drawer-backdrop" aria-hidden="true"></div>
+  <aside
+    class="settings-drawer"
+    id="settings-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="settings-drawer-title"
+    data-testid="settings-drawer"
+  >
+    <div class="drawer-header">
+      <h2 id="settings-drawer-title">设置</h2>
+      <button id="settings-close-btn" class="icon-btn" type="button" aria-label="关闭设置">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41z"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- 1. Reading Pace & Anti-Flicker Subtitle Comfort -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">字幕阅读节奏与防闪屏</h3>
+
+        <div class="form-field">
+          <label>阅读节奏</label>
+          <div class="seg-control-inline" id="pace-pills" data-testid="pace-pills">
+            <button type="button" class="seg-opt is-active" data-pace="brisk" data-testid="pace-brisk">实时 (推荐)</button>
+            <button type="button" class="seg-opt" data-pace="balanced" data-testid="pace-balanced">标准</button>
+            <button type="button" class="seg-opt" data-pace="relaxed" data-testid="pace-relaxed">慢读</button>
+          </div>
+          <span class="field-hint">「实时」零滞后紧跟口型，旧句自动上移留存 6–10 秒；悬停悬浮窗即定格阅读，滚轮可回看最近 40 句。</span>
+        </div>
+
+        <div class="form-field">
+          <label>实时字幕同步模式</label>
+          <div class="seg-control-inline" id="set-subtitle-mode" data-testid="set-subtitle-mode">
+            <button type="button" class="seg-opt is-active" data-mode="fast" data-testid="mode-fast">实时同步 (推荐)</button>
+            <button type="button" class="seg-opt" data-mode="steady" data-testid="mode-steady">稳态成句</button>
+          </div>
+          <span class="field-hint">「实时同步」边说边出中文且成句即刻锁定；「稳态成句」会等完整长句结束再出中文（略滞后 3–5 秒）。</span>
+        </div>
+
+        <div class="form-field">
+          <label>悬浮窗滚动行数</label>
+          <div class="seg-control-inline" id="set-overlay-lines" data-testid="set-overlay-lines">
+            <button type="button" class="seg-opt" data-lines="1">1 行</button>
+            <button type="button" class="seg-opt is-active" data-lines="2">2 行 (推荐)</button>
+            <button type="button" class="seg-opt" data-lines="3">3 行</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Lightweight Footprint & On-Demand GPU Runtime Card -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">轻量化与加速管理</h3>
+        <div class="runtime-card" id="runtime-card" data-testid="runtime-card">
+          <div class="runtime-summary-row">
+            <div class="runtime-metrics">
+              <span class="runtime-mode-badge" id="runtime-mode-badge" data-testid="runtime-mode-badge">轻量 CPU</span>
+              <span class="runtime-rss-pill" id="runtime-rss-val" data-testid="runtime-rss-val">内存 -- MB</span>
+            </div>
+            <span class="runtime-model-pill" id="runtime-model-state">模型未加载</span>
+          </div>
+          <p class="runtime-status-desc" id="runtime-status-desc">
+            轻量默认安装，空闲时自动释放推理内存，可按需开启 RTX GPU 加速。
+          </p>
+
+          <div class="runtime-actions-row">
+            <button
+              id="release-memory-btn"
+              class="btn btn-outlined btn-xs"
+              type="button"
+              data-testid="release-memory-btn"
+            >
+              释放模型内存
+            </button>
+            <button
+              id="install-cuda-btn"
+              class="btn btn-tonal btn-xs"
+              type="button"
+              data-testid="install-cuda-btn"
+            >
+              安装 RTX GPU 加速包
+            </button>
+          </div>
+
+          <div class="cuda-progress-wrap hidden" id="cuda-progress-wrap" data-testid="cuda-progress-wrap">
+            <div class="cuda-progress-head">
+              <span id="cuda-progress-text">正在准备下载 RTX CUDA 加速运行库…</span>
+              <span id="cuda-progress-pct">0%</span>
+            </div>
+            <div class="cuda-progress-track">
+              <div class="cuda-progress-fill" id="cuda-progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="runtime-idle-row">
+            <label for="set-idle-unload">空闲自动释放内存</label>
+            <select id="set-idle-unload" class="form-select form-select-sm" data-testid="set-idle-unload">
+              <option value="120">2 分钟 (推荐)</option>
+              <option value="300">5 分钟</option>
+              <option value="0">不自动释放</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Whisper ASR & HF Mirror -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">语音识别 (Whisper)</h3>
+        <div class="form-field">
+          <label for="set-asr-model">识别模型</label>
+          <select id="set-asr-model" class="form-select">
+            <option value="tiny.en">tiny.en · 极速响应</option>
+            <option value="base.en">base.en · 均衡推荐</option>
+            <option value="small.en">small.en · 高精度</option>
+            <option value="distil-medium.en">distil-medium.en · 专业英文蒸馏</option>
+            <option value="large-v3-turbo">large-v3-turbo · 旗舰多语</option>
+          </select>
+          <div class="model-info-strip" id="model-cards-info" data-testid="model-cards-info">
+            <span class="model-badge" id="model-size-badge">~145 MB</span>
+            <span class="model-badge" id="model-speed-badge">快速</span>
+            <span class="model-badge" id="model-quality-badge">均衡</span>
+            <span class="model-badge is-cache-miss" id="model-cache-badge">首次自动下载</span>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="set-device-mode">计算设备</label>
+          <select id="set-device-mode" class="form-select">
+            <option value="auto">自动 (GPU 优先)</option>
+            <option value="cuda">强制 NVIDIA CUDA GPU</option>
+            <option value="cpu">仅 CPU (int8)</option>
+          </select>
+          <span class="field-hint" id="set-hw-hint">正在检测本机硬件…</span>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">HuggingFace 国内镜像加速</span>
+            <div class="field-hint">优先经由 hf-mirror.com 快速下载 Whisper 模型</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-hf-mirror" type="checkbox" checked data-testid="set-hf-mirror">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+      </section>
+
+      <!-- 4. Translation Engine Presets, Local AI, Style & Fluency Controls -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">翻译引擎与智能预设</h3>
+        <div class="preset-pills preset-pills-expanded" id="preset-pills" data-testid="preset-pills">
+          <button type="button" class="preset-pill" data-preset="free" data-testid="preset-free">
+            <span class="preset-name">免配置直译</span>
+            <span class="preset-tag is-free">免Key</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="deepseek" data-testid="preset-deepseek">
+            <span class="preset-name">DeepSeek</span>
+            <span class="preset-tag is-pro">高流畅</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="siliconflow" data-testid="preset-siliconflow">
+            <span class="preset-name">SiliconFlow</span>
+            <span class="preset-tag is-free">免费MT</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="qwen_mt" data-testid="preset-qwen_mt">
+            <span class="preset-name">通义 Qwen-MT</span>
+            <span class="preset-tag is-pro">专精MT</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="qwen" data-testid="preset-qwen">
+            <span class="preset-name">通义千问</span>
+            <span class="preset-tag">国内直连</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="gemini" data-testid="preset-gemini">
+            <span class="preset-name">Gemini</span>
+            <span class="preset-tag">极速</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="groq" data-testid="preset-groq">
+            <span class="preset-name">Groq</span>
+            <span class="preset-tag">超低延迟</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="openrouter" data-testid="preset-openrouter">
+            <span class="preset-name">OpenRouter</span>
+            <span class="preset-tag">多模型</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="openai" data-testid="preset-openai">
+            <span class="preset-name">OpenAI</span>
+            <span class="preset-tag">GPT-4o</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="ollama" data-testid="preset-ollama">
+            <span class="preset-name">本地 Ollama</span>
+            <span class="preset-tag is-local">本地免费</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="local_mt" data-testid="preset-local_mt">
+            <span class="preset-name">本地 HY-MT1.5</span>
+            <span class="preset-tag is-local">RTX加速</span>
+          </button>
+          <button type="button" class="preset-pill" data-preset="custom" data-testid="preset-custom">
+            <span class="preset-name">自定义 API</span>
+            <span class="preset-tag">兼容</span>
+          </button>
+        </div>
+
+        <!-- OpenAI-Compatible Endpoint Fields -->
+        <div class="provider-fields" id="openai-fields-group">
+          <div class="form-field">
+            <label for="set-api-base">OpenAI 兼容 API Base URL</label>
+            <input id="set-api-base" class="form-input" type="text" placeholder="https://api.deepseek.com/v1">
+          </div>
+          <div class="form-field">
+            <label for="set-api-model">模型名称</label>
+            <input id="set-api-model" class="form-input" type="text" placeholder="deepseek-chat / tencent/Hunyuan-MT-7B / HY-MT1.5-1.8B">
+          </div>
+          <div class="form-field" id="api-key-field" data-testid="api-key-field">
+            <label for="set-api-key">
+              <span>API Key</span>
+              <button id="clear-api-key-btn" class="btn-text hidden" type="button" style="height:auto;padding:0 4px;font-size:12px;">清除已存密钥</button>
+            </label>
+            <div class="password-wrap">
+              <input id="set-api-key" class="form-input" type="password" placeholder="免配置直译或本地服务可留空" autocomplete="off">
+              <button id="toggle-key-vis" class="password-toggle" type="button" aria-label="显示或隐藏 API Key">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                  <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/>
+                </svg>
+              </button>
+            </div>
+            <span class="field-hint" id="set-api-key-hint">仅保存在本机用户配置目录，绝不写入日志或导出的目录书。</span>
+          </div>
+        </div>
+
+        <div class="no-key-banner hidden" id="no-key-banner" data-testid="no-key-banner">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-1.2 14.2L6.6 12l1.4-1.4 2.8 2.8 5.2-5.2 1.4 1.4-6.6 6.6z"/>
+          </svg>
+          <span id="no-key-banner-text">当前模式无需 API Key，开箱即可使用。</span>
+        </div>
+
+        <!-- Ollama Local Fields -->
+        <div class="form-row-2" id="ollama-fields-group">
+          <div class="form-field">
+            <label for="set-ollama-base">本地 Ollama 地址</label>
+            <input id="set-ollama-base" class="form-input" type="text" placeholder="http://127.0.0.1:11434">
+          </div>
+          <div class="form-field">
+            <label for="set-ollama-model">Ollama 模型</label>
+            <input id="set-ollama-model" class="form-input" type="text" placeholder="qwen3:4b">
+          </div>
+        </div>
+
+        <!-- Live Connection Test Action + Result Card -->
+        <div class="test-conn-bar">
+          <button
+            id="test-translator-btn"
+            class="btn btn-tonal btn-sm"
+            type="button"
+            data-testid="test-translator-btn"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+              <path d="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z"/>
+            </svg>
+            <span id="test-translator-label">测试连接</span>
+          </button>
+          <span class="field-hint">实时试译一句地道英文，验证连通性与响应延迟</span>
+        </div>
+
+        <div class="test-result-card hidden" id="translator-test-result" role="status" aria-live="polite" data-testid="translator-test-result">
+          <div class="test-result-head">
+            <span class="test-result-badge" id="test-result-badge">成功</span>
+            <span class="test-result-meta" id="test-result-meta"></span>
+          </div>
+          <div class="test-result-zh" id="test-result-zh"></div>
+          <div class="test-result-en" id="test-result-en"></div>
+        </div>
+
+        <!-- Local Offline AI Discovery + One-Click Managed HY-MT1.5 Card -->
+        <div class="local-ai-card" id="local-ai-card" data-testid="local-ai-card">
+          <div class="local-ai-head">
+            <div class="local-ai-title-wrap">
+              <span class="local-ai-title">本地离线 AI 翻译</span>
+              <span class="local-ai-badge" id="local-mt-status-badge" data-testid="local-mt-status-badge">未部署</span>
+            </div>
+            <button
+              id="detect-local-btn"
+              class="btn btn-outlined btn-xs"
+              type="button"
+              data-testid="detect-local-btn"
+            >
+              扫描本地 AI
+            </button>
+          </div>
+
+          <div class="local-servers-list hidden" id="local-servers-list" data-testid="local-servers-list"></div>
+
+          <p class="runtime-status-desc" id="local-mt-status-desc">
+            可自动发现本机 Ollama / LM Studio / llama-server，或按需一键部署腾讯 HY-MT1.5-1.8B（~1.1 GB，Vulkan 显卡加速，离线媲美云端）。
+          </p>
+
+          <div class="runtime-actions-row">
+            <button
+              id="local-mt-install-btn"
+              class="btn btn-tonal btn-xs"
+              type="button"
+              data-testid="local-mt-install-btn"
+            >
+              一键部署本地 HY-MT1.5 (1.1GB)
+            </button>
+            <button
+              id="local-mt-stop-btn"
+              class="btn btn-outlined btn-xs hidden"
+              type="button"
+              data-testid="local-mt-stop-btn"
+            >
+              停止释放显存
+            </button>
+          </div>
+
+          <div class="cuda-progress-wrap hidden" id="local-mt-progress-wrap" data-testid="local-mt-progress-wrap">
+            <div class="cuda-progress-head">
+              <span id="local-mt-progress-text">正在准备下载本地 HY-MT1.5 翻译引擎…</span>
+              <span id="local-mt-progress-pct">0%</span>
+            </div>
+            <div class="cuda-progress-track">
+              <div class="cuda-progress-fill" id="local-mt-progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Translation Style & Fluency Polish -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">翻译风格与去翻译腔润色</h3>
+
+        <div class="form-field">
+          <label>字幕翻译风格</label>
+          <div class="seg-control-inline" id="set-translation-style" data-testid="set-translation-style">
+            <button type="button" class="seg-opt is-active" data-style="colloquial" data-testid="style-colloquial">口语字幕</button>
+            <button type="button" class="seg-opt" data-style="tech_podcast" data-testid="style-tech_podcast">科技播客</button>
+            <button type="button" class="seg-opt" data-style="academic" data-testid="style-academic">学术严谨</button>
+            <button type="button" class="seg-opt" data-style="concise" data-testid="style-concise">极简快读</button>
+          </div>
+          <span class="field-hint" id="translation-style-hint">地道中文影视口语，重构英文语序、自然化习语，彻底告别生硬直译。</span>
+        </div>
+
+        <div class="runtime-idle-row" style="border-top: none; padding-top: 0;">
+          <label for="set-context-window">上下文记忆句数</label>
+          <select id="set-context-window" class="form-select form-select-sm" data-testid="set-context-window">
+            <option value="0">关闭 (仅当前句)</option>
+            <option value="3">最近 3 句</option>
+            <option value="5" selected>最近 5 句 (推荐)</option>
+            <option value="8">最近 8 句 (长语境)</option>
+          </select>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">上下文二次润色 (Two-Pass)</span>
+            <div class="field-hint">先毫秒级出字不卡顿，成句后结合前文语境静默润色并原位更新</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-two-pass-refine" type="checkbox" checked data-testid="set-two-pass-refine">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">简洁字幕标点 (Netflix 字幕风)</span>
+            <div class="field-hint">去掉句末生硬句号与多余逗号，保留问号/感叹号与清晰中英间距</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-subtitle-punctuation" type="checkbox" checked data-testid="set-subtitle-punctuation">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">口语卡顿词清理</span>
+            <div class="field-hint">翻译前自动去除英文识别里的 um / uh / 重复结巴词</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-asr-filler-cleanup" type="checkbox" checked data-testid="set-asr-filler-cleanup">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">异常自动回退免配置翻译</span>
+            <div class="field-hint">云端或本地 AI 超时/限流时自动切换备用线路，确保字幕永不空白</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-fallback-to-free" type="checkbox" checked data-testid="set-fallback-to-free">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+      </section>
+
+      <!-- 3. Custom Domain Glossary -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">自定义术语表 (Glossary)</h3>
+        <div class="form-field">
+          <label for="set-glossary">专业词汇固定译法</label>
+          <textarea
+            id="set-glossary"
+            class="form-textarea"
+            rows="3"
+            placeholder="每行一条，格式：英文=中文&#10;token=词元&#10;embedding=词嵌入&#10;attention=注意力机制"
+            data-testid="set-glossary"
+          ></textarea>
+          <span class="field-hint">自动注入上下文翻译提示与术语一致性校对，适合 AI / 编程 / 学术课程。</span>
+        </div>
+      </section>
+
+      <!-- 5. Floating Subtitle Appearance & Native Win11 Lock -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">悬浮字幕外观与锁定</h3>
+
+        <div class="form-field">
+          <label>宽度预设</label>
+          <div class="seg-control-inline" id="set-overlay-width" data-testid="set-overlay-width">
+            <button type="button" class="seg-opt" data-width="680">紧凑 680px</button>
+            <button type="button" class="seg-opt is-active" data-width="900">标准 900px</button>
+            <button type="button" class="seg-opt" data-width="1120">宽屏 1120px</button>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="set-overlay-size">
+            <span>中文字号</span>
+            <span id="set-overlay-size-val">22px</span>
+          </label>
+          <input id="set-overlay-size" class="md-range" type="range" min="16" max="34" step="1" value="22">
+        </div>
+
+        <div class="form-field">
+          <label for="set-overlay-opacity">
+            <span>背景不透明度</span>
+            <span id="set-overlay-opacity-val">86%</span>
+          </label>
+          <input id="set-overlay-opacity" class="md-range" type="range" min="50" max="96" step="2" value="86">
+        </div>
+
+        <div class="switch-row">
+          <span class="switch-label">悬浮窗同时显示英文原文</span>
+          <label class="md-switch">
+            <input id="set-show-english" type="checkbox" checked>
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="switch-row">
+          <div>
+            <span class="switch-label">鼠标穿透锁定</span>
+            <div class="field-hint">开启后可直接透过字幕条点击视频进度条与暂停按钮</div>
+          </div>
+          <label class="md-switch">
+            <input id="set-overlay-locked" type="checkbox" data-testid="set-overlay-locked">
+            <span class="md-switch-track"></span>
+          </label>
+        </div>
+      </section>
+
+      <!-- 5. Global Hotkeys Reference Card -->
+      <section class="settings-group">
+        <h3 class="settings-group-title">Win11 全局快捷键</h3>
+        <div class="hotkeys-card" id="hotkeys-card" data-testid="hotkeys-card">
+          <div class="hotkey-row">
+            <span>显示 / 隐藏悬浮字幕窗</span>
+            <span class="kbd-combo"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>S</kbd></span>
+          </div>
+          <div class="hotkey-row">
+            <span>切换悬浮字幕穿透锁定</span>
+            <span class="kbd-combo"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>L</kbd></span>
+          </div>
+          <div class="hotkey-row">
+            <span>开始 / 停止实时翻译</span>
+            <span class="kbd-combo"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>T</kbd></span>
+          </div>
+          <div class="hotkey-row">
+            <span>悬浮窗回看上一句 / 下一句</span>
+            <span class="kbd-combo"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>↑ / ↓</kbd></span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="drawer-footer">
+      <button id="settings-cancel-btn" class="btn btn-text" type="button">取消</button>
+      <button id="settings-save-btn" class="btn btn-primary" type="button" data-testid="settings-save-btn">保存设置</button>
+    </div>
+  </aside>
+
+  <!-- ==================== In-App Atlas Preview Modal ==================== -->
+  <div class="preview-modal hidden" id="preview-modal" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
+    <div class="preview-dialog">
+      <div class="preview-dialog-head">
+        <h3 class="preview-dialog-title" id="preview-modal-title">交互目录书预览</h3>
+        <div class="preview-dialog-actions">
+          <button id="preview-open-browser-btn" class="btn btn-tonal btn-sm" type="button">浏览器打开</button>
+          <button id="preview-close-btn" class="icon-btn icon-btn-sm" type="button" aria-label="关闭预览">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <iframe id="preview-iframe" class="preview-iframe" title="ClipAtlas 交互目录书预览"></iframe>
+    </div>
+  </div>
+
+  <!-- MD3 Snackbar -->
+  <div class="snackbar" id="snackbar" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
