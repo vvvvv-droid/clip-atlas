@@ -76,7 +76,7 @@ def uniform_sample_indices(total: int, keep: int) -> list[int]:
 
 def select_within_cap(frames: list[RawFrame]) -> list[RawFrame]:
     if len(frames) <= MAX_KEYFRAMES:
-        return frames
+        return sorted(frames, key=lambda f: f.timestamp_ms)
     first_by_chapter: dict[int, RawFrame] = {}
     rest: list[RawFrame] = []
     for frame in frames:

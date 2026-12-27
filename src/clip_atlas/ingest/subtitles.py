@@ -10,7 +10,7 @@ import charset_normalizer
 import pysubs2
 
 from clip_atlas.errors import InputError
-from clip_atlas.schema import CJK_CHAR_RANGE, Cue
+from clip_atlas.schema import CJK_CHAR_RANGE, MAX_SUBTITLE_BYTES, Cue
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +19,9 @@ VTT_TIME_TAG_RE = re.compile(r"<(?:\d{1,3}:)?\d{2}:\d{2}\.\d{3}>")
 VTT_CUE_TAG_RE = re.compile(r"</?c(?:\.[^>]*)?>", re.IGNORECASE)
 BR_TAG_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+ASS_SNIFF_INFO_RE = re.compile(r"^\[Script Info\]", re.IGNORECASE | re.MULTILINE)
+ASS_SNIFF_EVENTS_RE = re.compile(r"^\[Events\]", re.IGNORECASE | re.MULTILINE)
+ASS_FORMATS = frozenset({"ass", "ssa"})
 CJK_RE = re.compile(f"[{CJK_CHAR_RANGE}]")
 LATIN_RE = re.compile(r"[A-Za-z]{2,}")
 ROLLING_MAX_GAP_MS = 1500
@@ -65,27 +68,29 @@ def decode_subtitle_bytes(raw: bytes) -> str:
     if not raw or not raw.strip():
         raise InputError("Subtitle file is empty.")
     decoded = _decode_with_bom(raw)
-    if decoded is None:
+    if decoded is None and b"\x00" not in raw:
         try:
             decoded = raw.decode("utf-8")
         except UnicodeDecodeError:
             logger.debug("Subtitle is not pure UTF-8; probing charset.")
-            match = charset_normalizer.from_bytes(raw).best()
-            decoded = str(match) if match is not None else raw.decode("gb18030", errors="replace")
+    if decoded is None:
+        match = charset_normalizer.from_bytes(raw).best()
+        decoded = str(match) if match is not None else raw.decode("gb18030", errors="replace")
     if not decoded.strip():
         raise InputError("Subtitle file is empty.")
     return decoded
 
 
-def _clean_text_lines(raw_text: str) -> list[str]:
+def _clean_text_lines(raw_text: str, *, allow_ass_soft_break: bool = False) -> list[str]:
     normalized = (
         BR_TAG_RE.sub("\n", raw_text)
         .replace("\\N", "\n")
-        .replace("\\n", "\n")
         .replace("\\h", " ")
         .replace("\r\n", "\n")
         .replace("\r", "\n")
     )
+    if allow_ass_soft_break:
+        normalized = normalized.replace("\\n", "\n")
     cleaned_lines: list[str] = []
     for line in normalized.split("\n"):
         no_ass = ASS_TAG_RE.sub("", line)
@@ -195,13 +200,22 @@ def _merge_short_fragments(cues: list[Cue]) -> list[Cue]:
     ]
 
 
-def _load_pysubs2(precleaned: str, suffix: str) -> pysubs2.SSAFile:
+def _sniff_subtitle_format(precleaned: str) -> str | None:
+    if precleaned.lstrip().startswith("WEBVTT"):
+        return "vtt"
+    if ASS_SNIFF_INFO_RE.search(precleaned) and ASS_SNIFF_EVENTS_RE.search(precleaned):
+        return "ass"
+    return None
+
+
+def _load_pysubs2(precleaned: str, suffix: str) -> tuple[pysubs2.SSAFile, str]:
     try:
-        return pysubs2.SSAFile.from_string(precleaned)
+        fmt = str(pysubs2.formats.autodetect_format(precleaned))
+        return pysubs2.SSAFile.from_string(precleaned, format_=fmt), fmt
     except pysubs2.exceptions.FormatAutodetectionError:
-        fmt = FORMAT_HINTS.get(suffix)
-        if fmt is not None:
-            return pysubs2.SSAFile.from_string(precleaned, format_=fmt)
+        hinted = _sniff_subtitle_format(precleaned) or FORMAT_HINTS.get(suffix)
+        if hinted is not None:
+            return pysubs2.SSAFile.from_string(precleaned, format_=hinted), hinted
         raise
 
 
@@ -209,19 +223,27 @@ def parse_subtitle_file(subtitle_path: Path) -> tuple[list[Cue], bool]:
     """Parse, clean, deduplicate, sort, and structure cues from SRT/VTT/ASS."""
     if not subtitle_path.is_file():
         raise InputError(f"Subtitle file not found: {subtitle_path}")
-    text = decode_subtitle_bytes(subtitle_path.read_bytes())
+    with subtitle_path.open("rb") as fh:
+        raw = fh.read(MAX_SUBTITLE_BYTES + 1)
+    if len(raw) > MAX_SUBTITLE_BYTES:
+        raise InputError(
+            f"Subtitle file exceeds {MAX_SUBTITLE_BYTES} byte cap: {subtitle_path.name}"
+        )
+    text = decode_subtitle_bytes(raw)
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    precleaned = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", normalized))
+    no_vtt = VTT_CUE_TAG_RE.sub("", VTT_TIME_TAG_RE.sub("", normalized))
+    precleaned = BR_TAG_RE.sub(r"\\N", no_vtt)
     try:
-        subs = _load_pysubs2(precleaned, subtitle_path.suffix.lower())
+        subs, fmt = _load_pysubs2(precleaned, subtitle_path.suffix.lower())
     except Exception as exc:
         raise InputError(f"Failed to parse subtitle '{subtitle_path.name}': {exc}") from exc
 
+    is_ass = fmt in ASS_FORMATS
     raw_entries: list[_RawEntry] = []
     for event in subs.events:
         if event.is_comment:
             continue
-        lines = _clean_text_lines(event.text)
+        lines = _clean_text_lines(event.text, allow_ass_soft_break=is_ass)
         if not lines:
             continue
         start_ms = max(0, int(event.start))

@@ -75,7 +75,7 @@ def _load_bundle(options: BuildOptions, staging_dir: Path) -> MediaBundle:
 
 def _persist(work_dir: Path | None, name: str, payload: str) -> None:
     if work_dir is not None:
-        (work_dir / name).write_text(payload, encoding="utf-8")
+        (work_dir / name).write_text(payload, encoding="utf-8", newline="\n")
 
 
 def _run_stages(options: BuildOptions, staging_dir: Path) -> AtlasDocument:

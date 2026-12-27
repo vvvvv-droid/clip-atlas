@@ -58,29 +58,30 @@ def compute_file_fingerprint(media_path: Path) -> MediaFingerprint:
 
 
 def _matches_media_stem(sub_stem: str, media_stem: str) -> bool:
-    if sub_stem == media_stem:
+    sub_cf = sub_stem.casefold()
+    media_cf = media_stem.casefold()
+    if sub_cf == media_cf:
         return True
-    return any(sub_stem.startswith(f"{media_stem}{sep}") for sep in STEM_SEPARATORS)
+    return any(sub_cf.startswith(f"{media_cf}{sep}") for sep in STEM_SEPARATORS)
 
 
 def _discover_sibling_subtitles(media_path: Path) -> list[Path]:
-    found: list[Path] = []
+    exact: list[Path] = []
+    variants: list[Path] = []
     stem = media_path.stem
     parent = media_path.parent
     for ext in SUBTITLE_EXTS:
         candidate = parent / f"{stem}{ext}"
         if candidate.is_file():
-            found.append(candidate)
-    if found:
-        return found
+            exact.append(candidate.resolve())
     for item in sorted(parent.iterdir()):
         if (
             item.is_file()
             and item.suffix.lower() in SUBTITLE_EXTS
             and _matches_media_stem(item.stem, stem)
         ):
-            found.append(item)
-    return found
+            variants.append(item.resolve())
+    return list(dict.fromkeys([*exact, *variants]))
 
 
 def _classify_source_kind(media_path: Path | None) -> SourceKind:

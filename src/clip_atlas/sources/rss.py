@@ -30,9 +30,14 @@ USER_AGENT = "clip-atlas/0.1 (offline podcast indexer)"
 MAX_DURATION_PARTS = 3
 DEFAULT_CUE_MS = 1000
 RSS_CHAPTER_KEYS = ("startTime", "endTime")
-VTT_TYPES = frozenset({"text/vtt"})
-SUBRIP_TYPES = frozenset({"application/x-subrip", "application/srt", "text/srt"})
-JSON_TYPES = frozenset({"application/json"})
+MIME_EXT_MAP: dict[str, str] = {
+    "text/vtt": ".vtt",
+    "application/x-subrip": ".srt",
+    "application/srt": ".srt",
+    "text/srt": ".srt",
+    "application/json": ".json",
+}
+TRANSCRIPT_SUFFIXES: tuple[str, ...] = (".vtt", ".srt", ".json")
 TRANSCRIPT_STEM = "rss_transcript"
 
 
@@ -84,6 +89,13 @@ def _read_capped(resp: _Readable, limit: int, url: str) -> bytes:
     return b"".join(chunks)
 
 
+def _exceeds_declared_limit(declared: str, limit: int) -> bool:
+    if not (declared.isascii() and declared.isdigit()):
+        return False
+    stripped = declared.lstrip("0") or "0"
+    return len(stripped) > len(str(limit)) or int(stripped) > limit
+
+
 def fetch_remote_bytes(url: str, limit: int = MAX_REMOTE_BYTES) -> bytes:
     """GET a public http(s) URL with redirect validation and a hard streaming byte cap."""
     safe_url = validate_http_url(url)
@@ -91,7 +103,7 @@ def fetch_remote_bytes(url: str, limit: int = MAX_REMOTE_BYTES) -> bytes:
         with _build_opener().open(safe_url, timeout=HTTP_TIMEOUT_SEC) as resp:
             validate_http_url(str(resp.geturl()))
             declared = str(resp.headers.get("Content-Length") or "").strip()
-            if declared.isdigit() and int(declared) > limit:
+            if _exceeds_declared_limit(declared, limit):
                 raise InputError(f"Remote resource declares {declared} bytes (> {limit}): {url}")
             return _read_capped(resp, limit, safe_url)
     except (OSError, http.client.HTTPException) as exc:
@@ -115,7 +127,7 @@ def parse_itunes_duration(raw: object) -> int:
 def _load_json(raw: bytes, label: str) -> object:
     try:
         payload: object = json.loads(raw.decode("utf-8-sig", errors="replace"))
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise InputError(f"Invalid {label} JSON: {exc}") from exc
     return payload
 
@@ -171,13 +183,13 @@ def json_transcript_to_vtt(raw: bytes) -> str | None:
 
 
 def _transcript_ext(mime: str, url: str) -> str | None:
+    media_type = mime.split(";", 1)[0].strip().lower()
+    if media_type in MIME_EXT_MAP:
+        return MIME_EXT_MAP[media_type]
     path = urlsplit(url).path.lower()
-    if mime in VTT_TYPES or path.endswith(".vtt"):
-        return ".vtt"
-    if mime in SUBRIP_TYPES or path.endswith(".srt"):
-        return ".srt"
-    if mime in JSON_TYPES or path.endswith(".json"):
-        return ".json"
+    for ext in TRANSCRIPT_SUFFIXES:
+        if path.endswith(ext):
+            return ext
     return None
 
 
@@ -199,7 +211,7 @@ def _save_transcript(entry: dict[str, object], work_dir: Path) -> Path | None:
     if vtt_text is None:
         return None
     target = work_dir / f"{TRANSCRIPT_STEM}.vtt"
-    target.write_text(vtt_text, encoding="utf-8")
+    target.write_text(vtt_text, encoding="utf-8", newline="\n")
     return target.resolve()
 
 

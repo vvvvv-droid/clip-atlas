@@ -35,15 +35,16 @@ jobs:
           pip install -e ".[web,dev]"
           playwright install chromium --with-deps
 
-      - name: Run mechanical guard (auto-select dev vs ci-nightly + proof verification)
+      - name: Run mechanical guard (auto-select ci-dev vs ci-nightly + proof verification)
         shell: bash
+        env:
+          GUARD_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
           if [[ "${BRANCH}" == nightly/* ]]; then
             echo "[CI] Nightly branch detected (${BRANCH}) -> enforcing full nightly red/yellow/anti-cheat gates"
             python scripts/guard.py --mode ci-nightly --verify-proof docs/NIGHTLY_REPORT.md
           else
-            echo "[CI] Standard branch (${BRANCH}) -> enforcing dev gates + HANDOFF proof"
-            python scripts/guard.py --mode dev
-            python scripts/guard.py --verify-proof docs/HANDOFF.md
+            echo "[CI] Standard branch (${BRANCH}) -> enforcing ci-dev gates + HANDOFF proof"
+            python scripts/guard.py --mode ci-dev --verify-proof docs/HANDOFF.md
           fi

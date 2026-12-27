@@ -161,7 +161,7 @@
     const frame = document.createElement("iframe");
     frame.className = "media-el embed-frame"; frame.referrerPolicy = "no-referrer";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-presentation");
-    frame.allowFullscreen = true; frame.style.border = "0"; frame.style.aspectRatio = "16 / 9";
+    frame.allow = "autoplay; fullscreen"; frame.allowFullscreen = true; frame.style.border = "0"; frame.style.aspectRatio = "16 / 9";
     frame.title = (docRef && docRef.title) || "Embedded player"; frame.src = embedUrl;
     embedEl = frame; stage.appendChild(frame);
     updateStatus("在线页内嵌入播放已就绪（拖入本地媒体文件可升级为离线倍速精跳播放）。");

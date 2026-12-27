@@ -72,13 +72,14 @@ def _precompute_texttiling_valleys(cues: list[Cue]) -> set[int]:
 
     valleys: set[int] = set()
     for idx in range(w, n - w + 1):
-        if left_sq == 0 or right_sq == 0:
-            valleys.add(idx)
-        else:
-            smaller, larger = (left, right) if len(left) <= len(right) else (right, left)
-            dot = sum(v * larger[k] for k, v in smaller.items() if k in larger)
-            if dot == 0 or (dot / math.sqrt(left_sq * right_sq)) < COSINE_VALLEY_THRESHOLD:
+        if left_sq > 0 or right_sq > 0:
+            if left_sq == 0 or right_sq == 0:
                 valleys.add(idx)
+            else:
+                smaller, larger = (left, right) if len(left) <= len(right) else (right, left)
+                dot = sum(v * larger[k] for k, v in smaller.items() if k in larger)
+                if dot == 0 or (dot / math.sqrt(left_sq * right_sq)) < COSINE_VALLEY_THRESHOLD:
+                    valleys.add(idx)
         if idx < n - w:
             left_sq = _add_bag_with_norm(left, bags[idx - w], left_sq, -1)
             left_sq = _add_bag_with_norm(left, bags[idx], left_sq, 1)
@@ -172,12 +173,13 @@ def _find_split_indices(cues: list[Cue], scene_timestamps_ms: list[int]) -> list
     valleys = _precompute_texttiling_valleys(cues)
     splits: list[int] = [0]
     for idx in range(1, len(cues)):
+        if (idx - splits[-1]) < MIN_CHAPTER_CUES:
+            continue
         prev_end = cues[idx - 1].end_ms
         curr_start = cues[idx].start_ms
         long_pause = (curr_start - prev_end) > PAUSE_THRESHOLD_MS
-        enough_cues = (idx - splits[-1]) >= MIN_CHAPTER_CUES
-        near_scene = enough_cues and _is_near_scene(curr_start, sorted_scenes)
-        valley = enough_cues and (idx in valleys)
+        near_scene = _is_near_scene(curr_start, sorted_scenes)
+        valley = idx in valleys
         if long_pause or near_scene or valley:
             splits.append(idx)
     return splits

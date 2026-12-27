@@ -91,15 +91,14 @@
   }
 
   function stripInjectedExternalNodes(clone) {
-    const extNodes = clone.querySelectorAll("script[src], link[href], iframe");
-    for (let i = 0; i < extNodes.length; i += 1) {
-      if (extNodes[i].parentNode) extNodes[i].parentNode.removeChild(extNodes[i]);
-    }
+    const extNodes = clone.querySelectorAll("script[src], link[href], iframe, embed, object, base");
+    for (let i = 0; i < extNodes.length; i += 1) { if (extNodes[i].parentNode) extNodes[i].parentNode.removeChild(extNodes[i]); }
+    const styles = clone.querySelectorAll("style");
+    for (let i = 1; i < styles.length; i += 1) { if (styles[i].parentNode) styles[i].parentNode.removeChild(styles[i]); }
     const scripts = clone.querySelectorAll("script");
     for (let i = 0; i < scripts.length; i += 1) {
-      const s = scripts[i];
-      if (s.type === "application/json") continue;
-      if (!(s.textContent || "").trimStart().startsWith('"use strict";') && s.parentNode) s.parentNode.removeChild(s);
+      const s = scripts[i], isAtlasJson = s.type === "application/json" && (s.id === "atlas-data" || s.id === "atlas-user-notes");
+      if (!isAtlasJson && !(s.textContent || "").trimStart().startsWith('"use strict";') && s.parentNode) s.parentNode.removeChild(s);
     }
   }
 

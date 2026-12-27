@@ -35,6 +35,7 @@ from guard_checks.git_ops import (
     preflight_circuit_breaker,
     resolve_current_branch,
     resolve_dev_ref,
+    resolve_env_base_ref,
     update_circuit_breaker,
 )
 from guard_checks.js_lexer import strip_js_comments_and_strings
@@ -42,6 +43,7 @@ from guard_checks.proof import (
     build_guard_proof,
     compute_code_tree_hash,
     compute_proof_signature,
+    extract_pytest_passed_count,
     run_quality_commands,
     verify_proof_in_file,
 )
@@ -62,12 +64,23 @@ from guard_checks.repo_sync import (
 
 
 def _resolve_dev_base_ref(*, quiet: bool = False) -> str | None:
+    env_ref = resolve_env_base_ref(quiet=quiet)
+    if env_ref:
+        return env_ref
     dev_ref = resolve_dev_ref()
     if run(["git", "rev-parse", "--verify", dev_ref], quiet=quiet).returncode == 0:
         return dev_ref
     if run(["git", "rev-parse", "--verify", "HEAD"], quiet=quiet).returncode == 0:
         return "HEAD"
     return None
+
+
+def _doc_proof_policy(doc_path: Path, mode: str) -> tuple[set[str] | None, int]:
+    if mode == "ci-nightly" or doc_path.name == "NIGHTLY_REPORT.md":
+        return {"nightly", "ci-nightly"}, 100
+    if mode == "ci-dev" or doc_path.name == "HANDOFF.md":
+        return {"dev"}, 100
+    return None, 100
 
 
 def _collect_mode_errors(mode: str, *, quiet: bool = False) -> tuple[str, list[str]]:
@@ -89,7 +102,8 @@ def _collect_mode_errors(mode: str, *, quiet: bool = False) -> tuple[str, list[s
 
 
 def _handle_verify_only(doc_path: Path, *, as_json: bool) -> int:
-    proof_errors = verify_proof_in_file(doc_path)
+    allowed_modes, min_cov = _doc_proof_policy(doc_path, "dev")
+    proof_errors = verify_proof_in_file(doc_path, expected_modes=allowed_modes, min_cov=min_cov)
     if as_json:
         print(json.dumps({"ok": not proof_errors, "errors": proof_errors}, indent=2))
     elif proof_errors:
@@ -119,7 +133,7 @@ def _emit_failure(mode: str, branch: str, errors: list[str], *, as_json: bool) -
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="clip-atlas v3.6 mechanical guard")
-    parser.add_argument("--mode", choices=["dev", "nightly", "ci-nightly"], default="dev")
+    parser.add_argument("--mode", choices=["dev", "ci-dev", "nightly", "ci-nightly"], default="dev")
     parser.add_argument("--verify-proof", type=Path, default=None)
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
@@ -139,14 +153,23 @@ def main() -> int:
     errors.extend(check_docs_and_skills_sync())
     errors.extend(check_hermes_vps_boundaries())
     errors.extend(check_shell_scripts(quiet=quiet))
-    if args.verify_proof:
-        allowed_modes = {"nightly", "ci-nightly"} if args.mode == "ci-nightly" else None
-        min_cov = 100 if args.mode == "ci-nightly" else None
-        errors.extend(
-            verify_proof_in_file(args.verify_proof, expected_modes=allowed_modes, min_cov=min_cov)
-        )
     pytest_out, cmd_errors = run_quality_commands(quiet=quiet)
     errors.extend(cmd_errors)
+    if args.verify_proof:
+        allowed_modes, min_cov = _doc_proof_policy(args.verify_proof, args.mode)
+        actual_tests = (
+            extract_pytest_passed_count(pytest_out)
+            if args.mode in {"ci-dev", "ci-nightly"}
+            else None
+        )
+        errors.extend(
+            verify_proof_in_file(
+                args.verify_proof,
+                expected_modes=allowed_modes,
+                min_cov=min_cov,
+                expected_tests=actual_tests,
+            )
+        )
 
     if errors:
         return _emit_failure(args.mode, branch, errors, as_json=args.as_json)
@@ -171,6 +194,9 @@ __all__ = [
     "ROOT",
     "_check_assert_weakening",
     "_check_guard_self",
+    "_doc_proof_policy",
+    "_handle_verify_only",
+    "_resolve_dev_base_ref",
     "build_guard_proof",
     "check_anti_cheat",
     "check_docs_and_skills_sync",
@@ -188,11 +214,13 @@ __all__ = [
     "compute_code_tree_hash",
     "compute_proof_signature",
     "extract_imported_layers",
+    "extract_pytest_passed_count",
     "is_nightly_allowed",
     "is_red_zone",
     "is_silent_except_handler",
     "main",
     "resolve_current_branch",
+    "resolve_env_base_ref",
     "run",
     "strip_js_comments_and_strings",
     "update_circuit_breaker",

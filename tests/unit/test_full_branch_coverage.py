@@ -76,7 +76,19 @@ def test_segmenter_cli_and_schema_remaining_branches() -> None:
         for i in range(10)
     ]
     valleys = _precompute_texttiling_valleys(cues)
-    assert len(valleys) > 0
+    assert valleys == set()
+
+    mixed_cues = [
+        Cue(
+            id=i,
+            start_ms=i * 1000,
+            end_ms=(i + 1) * 1000,
+            text_primary="..." if i < 3 else "python compiler lecture",
+            chapter_id=0,
+        )
+        for i in range(6)
+    ]
+    assert _precompute_texttiling_valleys(mixed_cues) == {3}
 
     runner = CliRunner()
     with patch("clip_atlas.cli.detect_ffmpeg_fps_mode", side_effect=ExternalToolError("no ffmpeg")):

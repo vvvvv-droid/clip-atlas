@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, model_validator
 
 MAX_HTML_BYTES = 2_500_000
 MAX_DURATION_MS = 3_600_000_000  # 1,000 hours upper bound
+MAX_SUBTITLE_BYTES = 10_485_760
 SUBTITLE_EXTS: tuple[str, ...] = (".srt", ".vtt", ".ass", ".ssa")
 HTML_JSON_ESCAPE_CHARS: tuple[str, ...] = ("&", "<", ">", "\u2028", "\u2029")
 CJK_CHAR_RANGE = r"\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af"
@@ -152,13 +153,24 @@ class AtlasDocument(BaseModel):
     cues: list[Cue] = Field(default_factory=list)
     keyframes: list[Keyframe] = Field(default_factory=list)
 
-    def _validate_chapter_refs(self, keyframe_ids: set[int], cue_ids: set[int]) -> None:
+    def _validate_chapter_refs(
+        self, keyframe_ids: set[int], cue_chapter_map: dict[int, int]
+    ) -> None:
+        claimed_cues: set[int] = set()
         for ch in self.chapters:
             if ch.keyframe_id is not None and ch.keyframe_id not in keyframe_ids:
                 raise ValueError(f"Chapter {ch.id} references missing keyframe_id={ch.keyframe_id}")
-            missing = [cid for cid in ch.cue_ids if cid not in cue_ids]
-            if missing:
-                raise ValueError(f"Chapter {ch.id} references missing cue_id={missing[0]}")
+            for cid in ch.cue_ids:
+                if cid not in cue_chapter_map:
+                    raise ValueError(f"Chapter {ch.id} references missing cue_id={cid}")
+                if cid in claimed_cues:
+                    raise ValueError(f"Duplicate cue_id={cid} across chapters")
+                if cue_chapter_map[cid] != ch.id:
+                    raise ValueError(
+                        f"Chapter {ch.id} lists cue_id={cid} owned by chapter "
+                        f"{cue_chapter_map[cid]}"
+                    )
+                claimed_cues.add(cid)
 
     def _validate_child_chapter_refs(self, chapter_ids: set[int]) -> None:
         if not chapter_ids:
@@ -179,6 +191,12 @@ class AtlasDocument(BaseModel):
                     f"Non-monotonic chapters: {curr_ch.id} ({curr_ch.start_ms}ms) < "
                     f"{prev_ch.id} ({prev_ch.start_ms}ms)"
                 )
+        for prev_cue, curr_cue in zip(self.cues, self.cues[1:], strict=False):
+            if curr_cue.start_ms < prev_cue.start_ms:
+                raise ValueError(
+                    f"Non-monotonic cues: {curr_cue.id} ({curr_cue.start_ms}ms) < "
+                    f"{prev_cue.id} ({prev_cue.start_ms}ms)"
+                )
         for prev_kf, curr_kf in zip(self.keyframes, self.keyframes[1:], strict=False):
             if curr_kf.timestamp_ms < prev_kf.timestamp_ms:
                 raise ValueError(
@@ -189,9 +207,10 @@ class AtlasDocument(BaseModel):
     @model_validator(mode="after")
     def check_referential_integrity(self) -> AtlasDocument:
         chapter_ids = _ensure_unique_ids([ch.id for ch in self.chapters], "chapter")
-        cue_ids = _ensure_unique_ids([cue.id for cue in self.cues], "cue")
+        _ensure_unique_ids([cue.id for cue in self.cues], "cue")
         keyframe_ids = _ensure_unique_ids([kf.id for kf in self.keyframes], "keyframe")
-        self._validate_chapter_refs(keyframe_ids, cue_ids)
+        cue_chapter_map = {cue.id: cue.chapter_id for cue in self.cues}
+        self._validate_chapter_refs(keyframe_ids, cue_chapter_map)
         self._validate_child_chapter_refs(chapter_ids)
         self._validate_monotonic_order()
         return self
