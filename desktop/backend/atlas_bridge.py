@@ -334,21 +334,30 @@ def _find_archived_media(html_path: Path) -> Path | None:
 
 
 def _auto_detect_sibling_subtitles(media_path: Path) -> list[Path]:
-    """Locate sibling subtitle files matching ``media_path.stem`` (e.g. `.zh.vtt`, `.vtt`, `.srt`)."""
+    """Locate sibling subtitle files matching ``media_path.stem`` (casefolded, exact + variants)."""
     if not media_path.is_file():
         return []
     parent = media_path.parent
     stem = media_path.stem
-    found: list[Path] = []
+    stem_cf = stem.casefold()
+    exact: list[Path] = []
+    variants: list[Path] = []
     try:
+        for ext in SUBTITLE_EXTS:
+            cand = parent / f"{stem}{ext}"
+            if cand.is_file():
+                exact.append(cand.resolve())
         for item in sorted(parent.iterdir()):
             if not item.is_file() or item.suffix.lower() not in SUBTITLE_EXTS:
                 continue
-            if item.stem == stem or item.stem.startswith(f"{stem}."):
-                found.append(item)
+            item_cf = item.stem.casefold()
+            if item_cf == stem_cf or any(
+                item_cf.startswith(f"{stem_cf}{s}") for s in (".", "_", "-")
+            ):
+                variants.append(item.resolve())
     except OSError:
         pass
-    return found
+    return list(dict.fromkeys([*exact, *variants]))
 
 
 def _assert_no_secret_leak(file_path: Path, secret: str) -> None:
