@@ -9,15 +9,20 @@ from the official PyPI ``nvidia-cublas-cu12==12.9.2.10`` wheel into
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import os
 import threading
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import IO, Any
+
+from clip_atlas.errors import InputError
+from clip_atlas.sources.url_guard import validate_http_url
 
 from backend import (
     CUDA_PENDING_REMOVE_MARKER,
@@ -42,7 +47,68 @@ PYPI_JSON_ENDPOINTS: tuple[str, ...] = (
     f"https://mirrors.aliyun.com/pypi/pypi/{CUBLAS_PACKAGE}/{CUBLAS_VERSION}/json",
 )
 _DOWNLOAD_CHUNK_BYTES = 262_144  # 256 KB
+MAX_PYPI_JSON_BYTES = 2 * 1024 * 1024  # 2 MB
+MAX_WHEEL_DOWNLOAD_BYTES = 512 * 1024 * 1024  # 512 MB (real nvidia-cublas-cu12 whl ~340 MB)
+MAX_EXTRACTED_DLL_BYTES = 900 * 1024 * 1024  # 900 MB (real cublas64_12 + cublasLt64_12 ~735 MB)
 _USER_AGENT = f"ClipAtlasStudio/{__version__}"
+
+
+def _validate_https_download_url(url: str) -> str:
+    """Validate that a remote download URL is a public HTTPS URL (blocks file://, http://, SSRF)."""
+    safe = validate_http_url(url)
+    if urllib.parse.urlsplit(safe).scheme.lower() != "https":
+        raise InputError(f"Only https:// download URLs are allowed, got: {safe!r}")
+    return safe
+
+
+def _exceeds_content_length(headers: Any, limit: int) -> bool:
+    if headers is None or not hasattr(headers, "get"):
+        return False
+    declared = str(headers.get("Content-Length") or "").strip()
+    if not (declared.isascii() and declared.isdigit()):
+        return False
+    stripped = declared.lstrip("0") or "0"
+    return len(stripped) > len(str(limit)) or int(stripped) > limit
+
+
+def _read_capped_bytes(resp: Any, limit: int, label: str) -> bytes:
+    if _exceeds_content_length(getattr(resp, "headers", None), limit):
+        raise ValueError(f"{label} declares Content-Length exceeding {limit} byte cap.")
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = resp.read(min(_DOWNLOAD_CHUNK_BYTES, limit - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ValueError(f"{label} exceeds {limit} byte cap.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _is_safe_zip_member(filename: str) -> bool:
+    norm = filename.replace("\\", "/")
+    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+        return False
+    parts = PurePosixPath(norm).parts
+    return ".." not in parts
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects to non-https or private/loopback/SSRF targets."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        safe_url = _validate_https_download_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, safe_url)
 
 
 class CudaRuntimeManager:
@@ -67,12 +133,19 @@ class CudaRuntimeManager:
         self._thread: threading.Thread | None = None
 
     def _open_url(self, url: str, timeout: float = 30.0) -> Any:
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT}, method="GET")
+        safe_url = _validate_https_download_url(url)
+        req = urllib.request.Request(safe_url, headers={"User-Agent": _USER_AGENT}, method="GET")
         if self._url_opener is not None:
             return self._url_opener(req, timeout)
         proxies = urllib.request.getproxies()
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
-        return opener.open(req, timeout=timeout)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(proxies),
+            _SafeHttpsRedirectHandler(),
+        )
+        resp = opener.open(req, timeout=timeout)
+        final_url = str(resp.geturl()) if hasattr(resp, "geturl") else safe_url
+        _validate_https_download_url(final_url)
+        return resp
 
     def _publish_progress(
         self,
@@ -116,7 +189,7 @@ class CudaRuntimeManager:
         for endpoint in PYPI_JSON_ENDPOINTS:
             try:
                 with self._open_url(endpoint, timeout=15.0) as resp:
-                    raw = resp.read()
+                    raw = _read_capped_bytes(resp, MAX_PYPI_JSON_BYTES, "PyPI JSON")
                 payload = json.loads(raw.decode("utf-8", errors="replace"))
                 urls = payload.get("urls") or []
                 for entry in urls:
@@ -143,8 +216,14 @@ class CudaRuntimeManager:
 
         extracted: list[Path] = []
         wanted = {dll.lower(): dll for dll in REQUIRED_CUDA_DLLS}
+        runtime_root = self.runtime_dir.resolve()
+        total_extracted = 0
         with zipfile.ZipFile(wheel_path, "r") as zf:
-            members = {Path(info.filename).name.lower(): info for info in zf.infolist()}
+            members: dict[str, zipfile.ZipInfo] = {}
+            for info in zf.infolist():
+                if not _is_safe_zip_member(info.filename):
+                    raise RuntimeError(f"压缩包包含不安全路径条目：{info.filename}")
+                members[Path(info.filename).name.lower()] = info
             missing = [orig for low, orig in wanted.items() if low not in members]
             if missing:
                 raise RuntimeError(f"下载的加速包缺少必要运行库：{', '.join(missing)}")
@@ -152,15 +231,26 @@ class CudaRuntimeManager:
             total_items = len(wanted)
             for idx, (low_name, canonical_name) in enumerate(wanted.items(), start=1):
                 info = members[low_name]
-                dst = self.runtime_dir / canonical_name
+                if info.file_size > MAX_EXTRACTED_DLL_BYTES:
+                    raise RuntimeError("加速包解压体积超出安全上限，已中止。")
+                dst = (self.runtime_dir / canonical_name).resolve()
+                if dst.parent != runtime_root:
+                    raise RuntimeError(f"不安全的目标路径：{canonical_name}")
                 tmp = self.runtime_dir / f".{canonical_name}.tmp"
-                with zf.open(info, "r") as src_fh, tmp.open("wb") as out_fh:
-                    while True:
-                        chunk = src_fh.read(_DOWNLOAD_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        out_fh.write(chunk)
-                os.replace(tmp, dst)
+                try:
+                    with zf.open(info, "r") as src_fh, tmp.open("wb") as out_fh:
+                        while True:
+                            chunk = src_fh.read(_DOWNLOAD_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            total_extracted += len(chunk)
+                            if total_extracted > MAX_EXTRACTED_DLL_BYTES:
+                                raise RuntimeError("加速包解压总体积超出安全上限，已中止。")
+                            out_fh.write(chunk)
+                    os.replace(tmp, dst)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
                 extracted.append(dst)
                 pct = 80 + int(round((idx / total_items) * 12))
                 self._publish_progress(
@@ -212,6 +302,12 @@ class CudaRuntimeManager:
                     self._open_url(resolved_url, timeout=120.0) as resp,
                     tmp_wheel.open("wb") as fh,
                 ):
+                    if _exceeds_content_length(
+                        getattr(resp, "headers", None), MAX_WHEEL_DOWNLOAD_BYTES
+                    ):
+                        raise ValueError(
+                            f"CUDA wheel declares Content-Length exceeding {MAX_WHEEL_DOWNLOAD_BYTES} byte cap."
+                        )
                     if total_size <= 0:
                         try:
                             total_size = int(resp.headers.get("Content-Length") or 0)
@@ -221,9 +317,13 @@ class CudaRuntimeManager:
                         chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
                         if not chunk:
                             break
+                        downloaded += len(chunk)
+                        if downloaded > MAX_WHEEL_DOWNLOAD_BYTES:
+                            raise ValueError(
+                                f"CUDA wheel download exceeded {MAX_WHEEL_DOWNLOAD_BYTES} byte cap."
+                            )
                         fh.write(chunk)
                         hasher.update(chunk)
-                        downloaded += len(chunk)
                         if total_size > 0:
                             pct = 10 + int(round((downloaded / total_size) * 68))
                             pct = min(78, max(10, pct))
@@ -294,6 +394,9 @@ class CudaRuntimeManager:
         sync: bool = False,
     ) -> dict[str, Any]:
         """Trigger background (or synchronous for tests) installation of cuBLAS 12 DLLs."""
+        if wheel_url and wheel_url.strip():
+            _validate_https_download_url(wheel_url)
+
         rt = inspect_cuda_runtime_status(data_dir=self.data_dir)
         if rt["cuda_runtime_installed"] and not wheel_url and not local_wheel_path:
             register_cuda_dll_directories(data_dir=self.data_dir)
@@ -394,7 +497,9 @@ class CudaRuntimeManager:
 
         if deferred:
             self.runtime_dir.mkdir(parents=True, exist_ok=True)
-            (self.runtime_dir / CUDA_PENDING_REMOVE_MARKER).write_text("1", encoding="utf-8")
+            (self.runtime_dir / CUDA_PENDING_REMOVE_MARKER).write_text(
+                "1", encoding="utf-8", newline="\n"
+            )
             msg = "GPU 运行库当前已被进程映射锁定，已标记在下次重启软件时自动删除释放空间。"
         elif removed_any or before_mb > 0:
             (self.runtime_dir / CUDA_PENDING_REMOVE_MARKER).unlink(missing_ok=True)

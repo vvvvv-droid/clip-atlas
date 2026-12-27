@@ -32,6 +32,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from collections.abc import Callable
@@ -1332,16 +1333,29 @@ class DesktopBridge:
         return {"ok": True}
 
     def open_in_browser(self, target: str) -> dict[str, Any]:
-        """Open generated HTML file or local preview URL in the default browser."""
+        """Open generated HTML file or safe local/https URL in the default browser."""
         raw = (target or "").strip()
-        if not raw:
+        if not raw or any(ord(ch) < 0x20 for ch in raw):
             return {"ok": False, "error": "无效路径"}
-        if raw.startswith(("http://127.0.0.1", "http://localhost", "https://")):
-            webbrowser.open(raw)
-            return {"ok": True}
         if raw.startswith("/"):
             webbrowser.open(f"{self._base_url}{raw}")
             return {"ok": True}
+        parsed = urllib.parse.urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        if scheme in {"http", "https"}:
+            try:
+                _ = parsed.port
+            except ValueError:
+                return {"ok": False, "error": f"无效链接: {raw}"}
+            host = (parsed.hostname or "").lower()
+            if not host or parsed.username or parsed.password:
+                return {"ok": False, "error": f"不安全链接: {raw}"}
+            if scheme == "https" or host in {"127.0.0.1", "localhost", "::1"}:
+                webbrowser.open(raw)
+                return {"ok": True}
+            return {"ok": False, "error": f"仅允许打开 https:// 或本机地址: {raw}"}
+        if scheme and len(scheme) > 1:
+            return {"ok": False, "error": f"不支持的链接协议: {scheme}://"}
         path = Path(raw).resolve()
         if path.exists():
             webbrowser.open(path.as_uri())
@@ -1385,7 +1399,7 @@ def _write_crash_log(exc: BaseException) -> Path | None:
         log_path = log_dir / "crash.log"
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         body = f"[{stamp}] Unhandled exception in ClipAtlas Studio\n{traceback.format_exc()}\n"
-        log_path.write_text(body, encoding="utf-8")
+        log_path.write_text(body, encoding="utf-8", newline="\n")
         return log_path
     except Exception:
         return None

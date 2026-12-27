@@ -1566,6 +1566,7 @@ class SettingsStore:
         tmp_path.write_text(
             json.dumps(asdict(settings), ensure_ascii=False, indent=2),
             encoding="utf-8",
+            newline="\n",
         )
         os.replace(tmp_path, self.path)
 

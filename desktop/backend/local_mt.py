@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import ctypes
 import http.client
 import json
 import logging
@@ -21,11 +22,15 @@ import os
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import IO, Any
+
+from clip_atlas.errors import InputError
+from clip_atlas.sources.url_guard import validate_http_url
 
 from backend import __version__, default_data_dir
 
@@ -53,8 +58,173 @@ HF_DIRECT_MODEL_URL = f"https://huggingface.co/{HYMT_REPO_ID}/resolve/main/{HYMT
 HF_MIRROR_MODEL_URL = f"https://hf-mirror.com/{HYMT_REPO_ID}/resolve/main/{HYMT_FILENAME}"
 
 _DOWNLOAD_CHUNK_BYTES = 262_144  # 256 KB
+MAX_RELEASES_JSON_BYTES = 4 * 1024 * 1024  # 4 MB
+MAX_SERVER_ZIP_BYTES = 250 * 1024 * 1024  # 250 MB
+MAX_MODEL_DOWNLOAD_BYTES = int(2.5 * 1024 * 1024 * 1024)  # 2.5 GB
+MAX_EXTRACTED_SERVER_BYTES = 500 * 1024 * 1024  # 500 MB
 _USER_AGENT = f"ClipAtlasStudio/{__version__}"
 _SUBPROCESS_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+
+def _validate_https_download_url(url: str) -> str:
+    safe = validate_http_url(url)
+    if urllib.parse.urlsplit(safe).scheme.lower() != "https":
+        raise InputError(f"Only https:// download URLs are allowed, got: {safe!r}")
+    return safe
+
+
+def _exceeds_content_length(headers: Any, limit: int) -> bool:
+    if headers is None or not hasattr(headers, "get"):
+        return False
+    declared = str(headers.get("Content-Length") or "").strip()
+    if not (declared.isascii() and declared.isdigit()):
+        return False
+    stripped = declared.lstrip("0") or "0"
+    return len(stripped) > len(str(limit)) or int(stripped) > limit
+
+
+def _read_capped_bytes(resp: Any, limit: int, label: str) -> bytes:
+    if _exceeds_content_length(getattr(resp, "headers", None), limit):
+        raise ValueError(f"{label} declares Content-Length exceeding {limit} byte cap.")
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = resp.read(min(_DOWNLOAD_CHUNK_BYTES, limit - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ValueError(f"{label} exceeds {limit} byte cap.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _is_safe_zip_member(filename: str) -> bool:
+    norm = filename.replace("\\", "/")
+    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+        return False
+    return ".." not in PurePosixPath(norm).parts
+
+
+class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects to non-https or private/loopback/SSRF targets."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        safe_url = _validate_https_download_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, safe_url)
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        (name, ctypes.c_uint64)
+        for name in (
+            "ReadOperationCount",
+            "WriteOperationCount",
+            "OtherOperationCount",
+            "ReadTransferCount",
+            "WriteTransferCount",
+            "OtherTransferCount",
+        )
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def _attach_kill_on_close_job(proc: subprocess.Popen[bytes]) -> int | None:
+    """Attach a Win32 KILL_ON_JOB_CLOSE job object so forced parent death reaps llama-server."""
+    if os.name != "nt":
+        return None
+    job: int | None = None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        job_ptr = kernel32.CreateJobObjectW(None, None)
+        if not job_ptr:
+            return None
+        job = int(job_ptr)
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok_set = kernel32.SetInformationJobObject(
+            ctypes.c_void_p(job),
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        proc_handle = getattr(proc, "_handle", None)
+        if not ok_set or not proc_handle:
+            kernel32.CloseHandle(ctypes.c_void_p(job))
+            return None
+        ok_assign = kernel32.AssignProcessToJobObject(
+            ctypes.c_void_p(job), ctypes.c_void_p(int(proc_handle))
+        )
+        if not ok_assign:
+            kernel32.CloseHandle(ctypes.c_void_p(job))
+            return None
+        return job
+    except Exception as exc:
+        logger.debug("Win32 job object attach skipped: %s", exc)
+        if job:
+            _close_job_handle(job)
+        return None
+
+
+def _close_job_handle(handle: int | None) -> None:
+    if not handle or os.name != "nt":
+        return
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:
+        pass
+
 
 _PREFERRED_MODEL_TOKENS: tuple[str, ...] = (
     "hy-mt",
@@ -229,6 +399,7 @@ class LocalMTManager:
 
         self._lock = threading.RLock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._job_handle: int | None = None
         self._downloading = False
         self._progress = 0.0
         self._stage = "idle"
@@ -373,18 +544,26 @@ class LocalMTManager:
                 logger.debug("local_mt runtime_progress broadcast error: %s", exc)
 
     def _open_url(self, url: str, timeout: float = 30.0) -> Any:
-        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT}, method="GET")
+        safe_url = _validate_https_download_url(url)
+        req = urllib.request.Request(safe_url, headers={"User-Agent": _USER_AGENT}, method="GET")
         if self._url_opener is not None:
             return self._url_opener(req, timeout)
         proxies = urllib.request.getproxies()
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
-        return opener.open(req, timeout=timeout)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(proxies),
+            _SafeHttpsRedirectHandler(),
+        )
+        resp = opener.open(req, timeout=timeout)
+        final_url = str(resp.geturl()) if hasattr(resp, "geturl") else safe_url
+        _validate_https_download_url(final_url)
+        return resp
 
     def _resolve_llama_server_url(self) -> str:
         prefer_vulkan = self._gpu_backend == "vulkan"
         try:
             with self._open_url(LLAMA_CPP_RELEASES_API, timeout=12.0) as resp:
-                releases = json.loads(resp.read().decode("utf-8", errors="replace"))
+                raw = _read_capped_bytes(resp, MAX_RELEASES_JSON_BYTES, "llama.cpp releases JSON")
+                releases = json.loads(raw.decode("utf-8", errors="replace"))
             if isinstance(releases, list):
                 for rel in releases:
                     assets = rel.get("assets") if isinstance(rel, dict) else None
@@ -420,6 +599,7 @@ class LocalMTManager:
         pct_end: float,
         label: str,
         timeout: float = 120.0,
+        max_bytes: int = MAX_MODEL_DOWNLOAD_BYTES,
     ) -> None:
         dst_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
@@ -428,6 +608,10 @@ class LocalMTManager:
         last_pct = pct_start
         try:
             with self._open_url(url, timeout=timeout) as resp, tmp_path.open("wb") as fh:
+                if _exceeds_content_length(getattr(resp, "headers", None), max_bytes):
+                    raise ValueError(
+                        f"{label} declares Content-Length exceeding {max_bytes} byte cap."
+                    )
                 try:
                     total = int(resp.headers.get("Content-Length") or 0)
                 except (AttributeError, TypeError, ValueError):
@@ -436,8 +620,10 @@ class LocalMTManager:
                     chunk = resp.read(_DOWNLOAD_CHUNK_BYTES)
                     if not chunk:
                         break
-                    fh.write(chunk)
                     downloaded += len(chunk)
+                    if downloaded > max_bytes:
+                        raise ValueError(f"{label} download exceeded {max_bytes} byte cap.")
+                    fh.write(chunk)
                     if total > 0:
                         frac = min(1.0, downloaded / float(total))
                         cur_pct = pct_start + (pct_end - pct_start) * frac
@@ -462,28 +648,118 @@ class LocalMTManager:
 
     def _extract_server_zip(self, zip_path: Path) -> None:
         self.server_dir.mkdir(parents=True, exist_ok=True)
+        server_root = self.server_dir.resolve()
         found_exe = False
+        total_extracted = 0
         with zipfile.ZipFile(zip_path, "r") as zf:
             for info in zf.infolist():
+                if not _is_safe_zip_member(info.filename):
+                    raise RuntimeError(f"llama.cpp 压缩包包含不安全路径条目：{info.filename}")
                 if info.is_dir():
                     continue
                 fname = Path(info.filename).name
                 low = fname.lower()
                 if not (low == "llama-server.exe" or low == "llama-server" or low.endswith(".dll")):
                     continue
-                dst = self.server_dir / fname
+                if info.file_size > MAX_EXTRACTED_SERVER_BYTES:
+                    raise RuntimeError("llama.cpp 压缩包解压体积超出安全上限，已中止。")
+                dst = (self.server_dir / fname).resolve()
+                if dst.parent != server_root:
+                    raise RuntimeError(f"不安全的目标路径：{fname}")
                 tmp = self.server_dir / f".{fname}.tmp"
-                with zf.open(info, "r") as src_fh, tmp.open("wb") as out_fh:
-                    while True:
-                        chunk = src_fh.read(_DOWNLOAD_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        out_fh.write(chunk)
-                os.replace(tmp, dst)
+                try:
+                    with zf.open(info, "r") as src_fh, tmp.open("wb") as out_fh:
+                        while True:
+                            chunk = src_fh.read(_DOWNLOAD_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            total_extracted += len(chunk)
+                            if total_extracted > MAX_EXTRACTED_SERVER_BYTES:
+                                raise RuntimeError(
+                                    "llama.cpp 压缩包解压总体积超出安全上限，已中止。"
+                                )
+                            out_fh.write(chunk)
+                    os.replace(tmp, dst)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
                 if low in ("llama-server.exe", "llama-server"):
                     found_exe = True
         if not found_exe:
             raise RuntimeError("解压 llama.cpp 压缩包后未找到 llama-server 可执行文件。")
+
+    def _spawn_and_wait(self, *, gpu_layers: int) -> tuple[bool, str]:
+        cmd = [
+            str(self.server_exe),
+            "-m",
+            str(self.model_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.port),
+            "--ctx-size",
+            "2048",
+            "--n-gpu-layers",
+            str(gpu_layers),
+            "--jinja",
+            "--alias",
+            HYMT_MODEL_ID,
+        ]
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(self.server_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_SUBPROCESS_NO_WINDOW,
+        )
+        job_handle = _attach_kill_on_close_job(proc)
+        with self._lock:
+            old_job = self._job_handle
+            self._proc = proc
+            self._job_handle = job_handle
+        if old_job:
+            _close_job_handle(old_job)
+
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return False, f"llama-server 启动失败（退出码 {proc.returncode}）。"
+            probe = _probe_single_local_server(
+                "llama_server",
+                "managed",
+                self.port,
+                "/v1/models",
+                self.base_url,
+                "openai",
+                0.4,
+            )
+            if probe is not None:
+                return True, ""
+            time.sleep(0.25)
+
+        return False, "llama-server 启动超时（未在 20 秒内响应 /v1/models）。"
+
+    def _terminate_proc_only(self) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+            job = self._job_handle
+            self._job_handle = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        try:
+                            proc.wait(timeout=2.0)
+                        except Exception:
+                            pass
+            except Exception as exc:
+                logger.debug("Error terminating managed llama-server: %s", exc)
+        _close_job_handle(job)
 
     def _launch_server(self) -> None:
         if self.is_running():
@@ -496,54 +772,26 @@ class LocalMTManager:
             progress=0.94,
             message="正在启动本地 HY-MT1.5 推理引擎...",
         )
-        cmd = [
-            str(self.server_exe),
-            "-m",
-            str(self.model_path),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(self.port),
-            "--ctx-size",
-            "2048",
-            "--n-gpu-layers",
-            "-1" if self._gpu_backend == "vulkan" else "0",
-            "--jinja",
-            "--alias",
-            HYMT_MODEL_ID,
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(self.server_dir),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=_SUBPROCESS_NO_WINDOW,
-        )
-        with self._lock:
-            self._proc = proc
-
-        deadline = time.monotonic() + 20.0
-        ready = False
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError(f"llama-server 启动失败（退出码 {proc.returncode}）。")
-            probe = _probe_single_local_server(
-                "llama_server",
-                "managed",
-                self.port,
-                "/v1/models",
-                self.base_url,
-                "openai",
-                0.4,
+        initial_layers = -1 if self._gpu_backend == "vulkan" else 0
+        ok, err_msg = self._spawn_and_wait(gpu_layers=initial_layers)
+        if not ok and initial_layers != 0:
+            logger.warning(
+                "Vulkan llama-server launch failed (%s); retrying with CPU (--n-gpu-layers 0).",
+                err_msg,
             )
-            if probe is not None:
-                ready = True
-                break
-            time.sleep(0.25)
+            self._terminate_proc_only()
+            self._publish_progress(
+                stage="starting",
+                progress=0.96,
+                message="Vulkan 加速启动失败，正在自动回退至 CPU 模式...",
+            )
+            ok, err_msg = self._spawn_and_wait(gpu_layers=0)
+            if ok:
+                self._gpu_backend = "cpu"
 
-        if not ready:
-            self.stop()
-            raise RuntimeError("llama-server 启动超时（未在 20 秒内响应 /v1/models）。")
+        if not ok:
+            self._terminate_proc_only()
+            raise RuntimeError(err_msg)
 
         with self._lock:
             self._arm_idle_timer_locked()
@@ -588,6 +836,7 @@ class LocalMTManager:
                         pct_end=0.18,
                         label="llama-server Vulkan 引擎",
                         timeout=120.0,
+                        max_bytes=MAX_SERVER_ZIP_BYTES,
                     )
                     self._publish_progress(
                         stage="extracting",
@@ -626,6 +875,7 @@ class LocalMTManager:
                                 pct_end=0.92,
                                 label=f"HY-MT1.5-1.8B ({source_note})",
                                 timeout=300.0,
+                                max_bytes=MAX_MODEL_DOWNLOAD_BYTES,
                             )
                             last_exc = None
                             break
@@ -704,23 +954,7 @@ class LocalMTManager:
         """Cleanly terminate the managed llama-server subprocess and reclaim VRAM."""
         with self._lock:
             self._cancel_idle_timer_locked()
-            proc = self._proc
-            self._proc = None
-
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=3.0)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        try:
-                            proc.wait(timeout=2.0)
-                        except Exception:
-                            pass
-            except Exception as exc:
-                logger.debug("Error terminating managed llama-server: %s", exc)
+        self._terminate_proc_only()
 
         with self._lock:
             if not self._downloading:

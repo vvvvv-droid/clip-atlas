@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Any
 
 from clip_atlas.analyze import analyze_media
+from clip_atlas.fs_safety import (
+    reject_unsupported_uri_scheme,
+    validate_safe_output_path,
+    validate_safe_work_dir,
+)
 from clip_atlas.ingest import ingest_bundle
 from clip_atlas.pipeline import BuildOptions, run_build_pipeline
 from clip_atlas.render import render_html
@@ -109,7 +114,11 @@ class RecentAtlasStore:
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._items, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(
+                json.dumps(self._items, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+                newline="\n",
+            )
             os.replace(tmp, self.path)
         except Exception as exc:
             logger.debug("Could not persist recent_atlases.json: %s", exc)
@@ -205,7 +214,7 @@ def write_bilingual_vtt(segments: list[LiveSegment], vtt_path: Path) -> Path:
             lines.append(en)
         lines.append("")
 
-    vtt_path.write_text("\n".join(lines), encoding="utf-8")
+    vtt_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     return vtt_path
 
 
@@ -236,7 +245,9 @@ def write_bilingual_srt(segments: list[LiveSegment], srt_path: Path) -> Path:
         blocks.append("\n".join(lines))
         cue_num += 1
 
-    srt_path.write_text("\n\n".join(blocks) + ("\n" if blocks else ""), encoding="utf-8")
+    srt_path.write_text(
+        "\n\n".join(blocks) + ("\n" if blocks else ""), encoding="utf-8", newline="\n"
+    )
     return srt_path
 
 
@@ -291,7 +302,7 @@ def write_bilingual_markdown(
                 lines.append(f"> {en}")
             lines.append("")
 
-    md_path.write_text("\n".join(lines), encoding="utf-8")
+    md_path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     return md_path
 
 
@@ -313,14 +324,18 @@ def _resolve_output_file(
         target = Path(output_path.strip())
         if target.suffix.lower() != suffix.lower():
             target = target.with_suffix(suffix)
+        validate_safe_output_path(target, label="Output path")
         target.parent.mkdir(parents=True, exist_ok=True)
         return target.resolve()
 
     out_dir = Path(output_dir.strip()) if output_dir and output_dir.strip() else default_dir
+    validate_safe_work_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     stem = _slugify_stem(stem_hint, "clip_atlas")
-    return (out_dir / f"{stem}_{stamp}{suffix}").resolve()
+    candidate = out_dir / f"{stem}_{stamp}{suffix}"
+    validate_safe_output_path(candidate, label="Output path")
+    return candidate.resolve()
 
 
 def _find_archived_media(html_path: Path) -> Path | None:
@@ -471,6 +486,7 @@ def export_live_session_to_atlas(
         ext=".html",
     )
     vtt_path = html_path.with_suffix(".vtt")
+    validate_safe_output_path(vtt_path, label="Subtitle output path")
     write_bilingual_vtt(usable, vtt_path)
 
     valid_media = media_path if media_path is not None and media_path.is_file() else None
@@ -552,6 +568,7 @@ def build_atlas_from_input(
     target = (input_target or "").strip()
     if not target:
         raise ValueError("请输入本地视频/字幕路径，或粘贴 YouTube / B站 / 播客 RSS 链接。")
+    reject_unsupported_uri_scheme(target)
 
     sub_list = [Path(p.strip()) for p in (subtitle_paths or []) if p and p.strip()]
     resolved_default = default_out_dir or default_output_dir()

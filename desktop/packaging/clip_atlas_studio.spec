@@ -17,9 +17,10 @@ v0.3.0 Ultra-Slim Architecture (~185-205 MB dist/, ~60-75 MB LZMA2/ultra64 insta
 - `av` / `av.libs` (-79.4 MB), `scipy` / `scipy.libs` / `pywt` (-37.6 MB), `hf_xet` (-9.7 MB),
   `yt_dlp` Python pkg (-5.1 MB PYZ; invoked via external binary), CLI-only `typer`/`rich`/
   `pygments`/`click`/`markdown_it` (-2.7 MB PYZ), `sqlite3` (-1.6 MB), unused `PIL` codecs
-  (`_avif`/`_imagingft`/`_imagingcms`/`_imagingtk`/`_imagingmath`, -2.2 MB), non-x64 WebView2
-  loaders, and `onnxruntime` docs/datasets are cleanly excluded with zero runtime bugs via
-  `packaging/rthook_slim.py` + `backend.ensure_faster_whisper_av_guard()`.
+  (`_avif`/`_imagingft`/`_imagingcms`/`_imagingtk`/`_imagingmath`, -2.2 MB) and `onnxruntime`
+  docs/datasets are cleanly excluded (keeping x64/x86/arm64 WebView2Loader.dll for pywebview
+  runtime parity) with zero runtime bugs via `packaging/rthook_slim.py` +
+  `backend.ensure_faster_whisper_av_guard()`.
 """
 
 from __future__ import annotations

@@ -51,10 +51,68 @@ from backend.translator import (
 
 logger = logging.getLogger(__name__)
 
-_LOOPBACK_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$", re.IGNORECASE)
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _MAX_JSON_BODY_BYTES = 1_048_576  # 1 MB
 _DIRECT_STATIC_NAMES = frozenset({"styles.css", "app.js", "overlay.js", "favicon.ico", "icon.svg"})
+
+
+def _is_loopback_host_header(raw_host: str) -> bool:
+    host = (raw_host or "").strip()
+    if not host:
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(f"http://{host}")
+        _ = parsed.port
+    except ValueError:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    if hostname not in _LOOPBACK_HOSTS:
+        return False
+    return not (
+        parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment
+    )
+
+
+def _is_loopback_origin(raw_origin: str) -> bool:
+    origin = (raw_origin or "").strip()
+    if not origin:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    if hostname not in _LOOPBACK_HOSTS:
+        return False
+    return (
+        not parsed.username
+        and not parsed.password
+        and parsed.path in ("", "/")
+        and not parsed.query
+        and not parsed.fragment
+    )
+
+
+def _url_origin_tuple(raw_url: str) -> tuple[str, str, int] | None:
+    text = (raw_url or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in {"http", "https"} or not host:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, effective_port)
+
 
 mimetypes.add_type("application/javascript; charset=utf-8", ".js")
 mimetypes.add_type("text/css; charset=utf-8", ".css")
@@ -155,9 +213,34 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _cors_origin(self) -> str | None:
         origin = (self.headers.get("Origin") or "").strip()
-        if origin and _LOOPBACK_ORIGIN_RE.match(origin):
+        if origin and _is_loopback_origin(origin):
             return origin
         return None
+
+    def _check_request_security(self, *, is_mutation: bool, api_route: bool) -> bool:
+        host = (self.headers.get("Host") or "").strip()
+        if host and not _is_loopback_host_header(host):
+            self._send_json({"ok": False, "error": "Forbidden Host header."}, status=403)
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not _is_loopback_origin(origin):
+            if is_mutation or api_route:
+                self._send_json(
+                    {"ok": False, "error": "Forbidden cross-origin request."}, status=403
+                )
+                return False
+        if is_mutation and origin:
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            has_body = raw_len not in ("", "0")
+            if has_body:
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_json(
+                        {"ok": False, "error": "Content-Type must be application/json."},
+                        status=415,
+                    )
+                    return False
+        return True
 
     def _send_common_headers(self) -> None:
         origin = self._cors_origin()
@@ -217,6 +300,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return data
 
     def do_OPTIONS(self) -> None:
+        host = (self.headers.get("Host") or "").strip()
+        if host and not _is_loopback_host_header(host):
+            self._send_json({"ok": False, "error": "Forbidden Host header."}, status=403)
+            return
         self.send_response(HTTPStatus.NO_CONTENT)
         self._send_common_headers()
         self.send_header("Content-Length", "0")
@@ -238,6 +325,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _dispatch_get(self, *, head_only: bool) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
+        if not self._check_request_security(is_mutation=False, api_route=path.startswith("/api/")):
+            return
 
         try:
             if path == "/api/health":
@@ -317,6 +406,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _dispatch_mutation(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parsed.path)
+        if not self._check_request_security(is_mutation=True, api_route=True):
+            return
 
         try:
             payload = self._read_json_body()
@@ -384,7 +475,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json({"ok": False, "error": f"Not found: {path}"}, status=404)
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, OSError) as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
         except ClipAtlasError as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
@@ -560,14 +651,22 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             or current.api_base
         )
 
-        # Never inherit saved cloud API keys when testing free/ollama/passthrough/localhost!
+        # Only inherit saved cloud API key when targeting the EXACT SAME saved origin
+        # (never leak saved keys to localhost, free/ollama, or a different provider host!).
         incoming_key = str(payload.get("api_key") or "").strip()
         has_explicit_key = (
             bool(incoming_key) and "••••" not in incoming_key and incoming_key != "****"
         )
+        target_origin = _url_origin_tuple(str(raw_base))
+        saved_origin = _url_origin_tuple(current.api_base)
         if has_explicit_key:
             effective_key = incoming_key
-        elif mode == "openai" and not is_localhost_url(str(raw_base)):
+        elif (
+            mode == "openai"
+            and not is_localhost_url(str(raw_base))
+            and target_origin is not None
+            and target_origin == saved_origin
+        ):
             effective_key = current.api_key
         else:
             effective_key = ""
