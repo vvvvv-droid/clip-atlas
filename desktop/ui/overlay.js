@@ -230,6 +230,7 @@
           en: en,
           reading_ms: Number(s.reading_ms) > 0 ? Number(s.reading_ms) : estimateReadingMs(zh, en),
           translating: Boolean(s.translating),
+          refined: Boolean(s.refined),
           shownAt: now,
         });
       }
@@ -720,9 +721,13 @@
       return;
     }
 
-    // Finalized cue arrived: clear matching draft bar so draft doesn't duplicate committed text
+    // Finalized cue arrived: clear draft bar on any non-update finalized subtitle
+    // (on Tier-2 retroactive merge, seg.id is the earlier cue ID while draftId is _next_id).
     const segId = seg.id !== undefined && seg.id !== null ? String(seg.id) : null;
-    if (state.draftText && (!state.draftId || !segId || state.draftId === segId)) {
+    if (
+      state.draftText &&
+      (!isUpdateOnly || !state.draftId || !segId || state.draftId === segId)
+    ) {
       clearDraftBar();
     }
     readingBuffer.ingestFinal(seg, isUpdateOnly);
@@ -1030,6 +1035,9 @@
       } else if (e.key === " " && !e.target.closest("button")) {
         e.preventDefault();
         state.paused = !state.paused;
+        if (!state.paused && state.scrubOffset < 0) {
+          state.scrubOffset = 0;
+        }
         readingBuffer.onFreezeStateChanged();
       } else if (e.key === "Escape" && state.scrubOffset < 0) {
         e.preventDefault();
@@ -1067,8 +1075,9 @@
   function init() {
     applyVisualPrefs();
     bindEvents();
-    hydrateInitialState();
-    connectSSE();
+    hydrateInitialState().finally(function () {
+      connectSSE();
+    });
   }
 
   if (document.readyState === "loading") {

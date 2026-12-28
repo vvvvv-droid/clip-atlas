@@ -1337,6 +1337,8 @@ class DesktopBridge:
         raw = (target or "").strip()
         if not raw or any(ord(ch) < 0x20 for ch in raw):
             return {"ok": False, "error": "无效路径"}
+        if raw.startswith(("\\\\", "//")):
+            return {"ok": False, "error": f"不允许打开网络共享或协议相对路径: {raw}"}
         if raw.startswith("/"):
             webbrowser.open(f"{self._base_url}{raw}")
             return {"ok": True}
@@ -1348,7 +1350,7 @@ class DesktopBridge:
             except ValueError:
                 return {"ok": False, "error": f"无效链接: {raw}"}
             host = (parsed.hostname or "").lower()
-            if not host or parsed.username or parsed.password:
+            if not host or parsed.username is not None or parsed.password is not None:
                 return {"ok": False, "error": f"不安全链接: {raw}"}
             if scheme == "https" or host in {"127.0.0.1", "localhost", "::1"}:
                 webbrowser.open(raw)
@@ -1357,10 +1359,14 @@ class DesktopBridge:
         if scheme and len(scheme) > 1:
             return {"ok": False, "error": f"不支持的链接协议: {scheme}://"}
         path = Path(raw).resolve()
-        if path.exists():
-            webbrowser.open(path.as_uri())
-            return {"ok": True}
-        return {"ok": False, "error": f"文件不存在: {path}"}
+        if str(path).startswith("\\\\") or path.drive.startswith("\\\\"):
+            return {"ok": False, "error": f"不允许打开网络共享路径: {raw}"}
+        if not path.is_file():
+            return {"ok": False, "error": f"文件不存在: {path}"}
+        if path.suffix.lower() not in {".html", ".htm"}:
+            return {"ok": False, "error": f"仅允许在浏览器中打开 HTML 文件: {path.name}"}
+        webbrowser.open(path.as_uri())
+        return {"ok": True}
 
 
 def run_smoke_check(ui_dir: Path) -> int:

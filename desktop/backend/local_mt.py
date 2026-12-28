@@ -19,11 +19,14 @@ import http.client
 import json
 import logging
 import os
+import shutil
+import stat
 import subprocess
 import threading
 import time
 import urllib.parse
 import urllib.request
+import weakref
 import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -106,6 +109,19 @@ def _is_safe_zip_member(filename: str) -> bool:
     if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
         return False
     return ".." not in PurePosixPath(norm).parts
+
+
+def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    return stat.S_ISLNK((info.external_attr >> 16) & 0o170000)
+
+
+def _weak_atexit_stop(ref: weakref.ReferenceType[LocalMTManager]) -> None:
+    mgr = ref()
+    if mgr is not None:
+        try:
+            mgr.stop()
+        except Exception:
+            pass
 
 
 class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -265,7 +281,7 @@ def _probe_single_local_server(
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout_s)
         conn.request("GET", path, headers={"Accept": "application/json", "Connection": "close"})
         resp = conn.getresponse()
-        raw = resp.read()
+        raw = _read_capped_bytes(resp, MAX_RELEASES_JSON_BYTES, "local server models JSON")
         if resp.status >= 400:
             return None
         payload = json.loads(raw.decode("utf-8", errors="replace"))
@@ -407,8 +423,7 @@ class LocalMTManager:
         self._error = ""
         self._thread: threading.Thread | None = None
         self._idle_timer: threading.Timer | None = None
-
-        atexit.register(self._atexit_cleanup)
+        self._atexit_registered = False
 
     @property
     def server_exe(self) -> Path:
@@ -427,14 +442,18 @@ class LocalMTManager:
         )
 
     def is_running(self) -> bool:
+        job_to_close: int | None = None
         with self._lock:
             proc = self._proc
-        if proc is not None and proc.poll() is None:
-            return True
-        if proc is not None and proc.poll() is not None:
-            with self._lock:
-                if self._proc is proc:
-                    self._proc = None
+            if proc is not None and proc.poll() is None:
+                return True
+            if proc is not None and proc.poll() is not None:
+                self._proc = None
+                job_to_close = self._job_handle
+                self._job_handle = None
+                self._cancel_idle_timer_locked()
+        if job_to_close:
+            _close_job_handle(job_to_close)
         return False
 
     def set_idle_unload_s(self, seconds: int) -> None:
@@ -554,8 +573,15 @@ class LocalMTManager:
             _SafeHttpsRedirectHandler(),
         )
         resp = opener.open(req, timeout=timeout)
-        final_url = str(resp.geturl()) if hasattr(resp, "geturl") else safe_url
-        _validate_https_download_url(final_url)
+        try:
+            final_url = str(resp.geturl()) if hasattr(resp, "geturl") else safe_url
+            _validate_https_download_url(final_url)
+        except Exception:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            raise
         return resp
 
     def _resolve_llama_server_url(self) -> str:
@@ -655,6 +681,8 @@ class LocalMTManager:
             for info in zf.infolist():
                 if not _is_safe_zip_member(info.filename):
                     raise RuntimeError(f"llama.cpp 压缩包包含不安全路径条目：{info.filename}")
+                if _is_zip_symlink(info):
+                    raise RuntimeError(f"llama.cpp 压缩包包含不安全符号链接条目：{info.filename}")
                 if info.is_dir():
                     continue
                 fname = Path(info.filename).name
@@ -717,6 +745,9 @@ class LocalMTManager:
             old_job = self._job_handle
             self._proc = proc
             self._job_handle = job_handle
+            if not self._atexit_registered:
+                self._atexit_registered = True
+                atexit.register(_weak_atexit_stop, weakref.ref(self))
         if old_job:
             _close_job_handle(old_job)
 
@@ -734,6 +765,11 @@ class LocalMTManager:
                 0.4,
             )
             if probe is not None:
+                if proc.poll() is not None:
+                    return (
+                        False,
+                        f"llama-server 启动失败（端口 {self.port} 可能已被占用，退出码 {proc.returncode}）。",
+                    )
                 return True, ""
             time.sleep(0.25)
 
@@ -814,7 +850,11 @@ class LocalMTManager:
             self.root_dir.mkdir(parents=True, exist_ok=True)
 
             if not self.server_exe.is_file():
-                if local_server_zip is not None and local_server_zip.is_file():
+                if local_server_zip is not None:
+                    if not local_server_zip.is_file():
+                        raise FileNotFoundError(
+                            f"指定的本地 llama-server 压缩包不存在：{local_server_zip}"
+                        )
                     self._publish_progress(
                         stage="extracting",
                         progress=0.10,
@@ -846,11 +886,21 @@ class LocalMTManager:
                     self._extract_server_zip(tmp_zip)
 
             if not (self.model_path.is_file() and self.model_path.stat().st_size > 1024):
-                if local_model_path is not None and local_model_path.is_file():
+                if local_model_path is not None:
+                    if not local_model_path.is_file():
+                        raise FileNotFoundError(f"指定的本地模型文件不存在：{local_model_path}")
                     self.models_dir.mkdir(parents=True, exist_ok=True)
                     tmp_m = self.model_path.with_suffix(".gguf.tmp")
-                    tmp_m.write_bytes(local_model_path.read_bytes())
-                    os.replace(tmp_m, self.model_path)
+                    try:
+                        with local_model_path.open("rb") as src_fh, tmp_m.open("wb") as dst_fh:
+                            shutil.copyfileobj(src_fh, dst_fh, length=_DOWNLOAD_CHUNK_BYTES)
+                        os.replace(tmp_m, self.model_path)
+                    except Exception:
+                        try:
+                            tmp_m.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
                 else:
                     if hf_mirror == "on":
                         urls = (HF_MIRROR_MODEL_URL, HF_DIRECT_MODEL_URL)
@@ -914,6 +964,13 @@ class LocalMTManager:
         sync: bool = False,
     ) -> dict[str, Any]:
         """Start background (or sync for tests) install + launch of Vulkan llama-server + HY-MT1.5."""
+        zip_p = Path(local_server_zip) if local_server_zip else None
+        mod_p = Path(local_model_path) if local_model_path else None
+        if zip_p is not None and not zip_p.is_file():
+            raise FileNotFoundError(f"指定的本地 llama-server 压缩包不存在：{zip_p}")
+        if mod_p is not None and not mod_p.is_file():
+            raise FileNotFoundError(f"指定的本地模型文件不存在：{mod_p}")
+
         with self._lock:
             if self.is_running():
                 return {"ok": True, "started": False, "status": self.get_status()}
@@ -923,9 +980,6 @@ class LocalMTManager:
             self._error = ""
             self._stage = "starting" if self.is_installed() else "resolving"
             self._progress = 0.90 if self.is_installed() else 0.02
-
-        zip_p = Path(local_server_zip) if local_server_zip else None
-        mod_p = Path(local_model_path) if local_model_path else None
 
         if sync:
             self._install_worker(
@@ -957,15 +1011,18 @@ class LocalMTManager:
         self._terminate_proc_only()
 
         with self._lock:
-            if not self._downloading:
-                self._stage = "stopped" if self.is_installed() else "idle"
-                self._progress = 1.0 if self.is_installed() else 0.0
+            is_downloading = self._downloading
+            installed = self.is_installed()
+            if not is_downloading:
+                self._stage = "stopped" if installed else "idle"
+                self._progress = 1.0 if installed else 0.0
 
-        self._publish_progress(
-            stage="stopped" if self.is_installed() else "idle",
-            progress=1.0 if self.is_installed() else 0.0,
-            message="已停止本地 HY-MT1.5 引擎并释放显存",
-        )
+        if not is_downloading:
+            self._publish_progress(
+                stage="stopped" if installed else "idle",
+                progress=1.0 if installed else 0.0,
+                message="已停止本地 HY-MT1.5 引擎并释放显存",
+            )
         return {"ok": True, "status": self.get_status()}
 
 

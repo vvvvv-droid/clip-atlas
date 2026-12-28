@@ -424,7 +424,7 @@ def split_into_sentence_units(text: str) -> list[str]:
     for idx, tok in enumerate(words):
         buf.append(tok)
         is_last = idx == len(words) - 1
-        if not is_last and _SENTENCE_END_RE.search(tok):
+        if not is_last and _SENTENCE_END_RE.search(tok) and not _ELLIPSIS_END_RE.search(tok):
             norm = _norm_word(tok)
             if norm not in _ABBREV_TAIL_WORDS and len(buf) >= 2:
                 units.append(" ".join(buf).strip())
@@ -658,52 +658,87 @@ class SentenceAggregator:
         self.pending_silence_timeout_s = max(0.8, float(pending_silence_timeout_s))
         self.micro_hold_timeout_s = max(0.35, min(1.2, float(micro_hold_timeout_s)))
         self.micro_hold_max_words = max(6, int(micro_hold_max_words))
+        self._lock = threading.RLock()
         self._pending: _PendingClause | None = None
         self._last_emitted: _EmittedClause | None = None
 
     def reset(self) -> None:
-        self._pending = None
-        self._last_emitted = None
+        with self._lock:
+            self._pending = None
+            self._last_emitted = None
 
     def invalidate_last_emitted(self, seg_id: int | None = None) -> None:
-        if self._last_emitted is None:
-            return
-        if seg_id is None or self._last_emitted.seg_id == seg_id:
-            self._last_emitted = None
+        with self._lock:
+            if self._last_emitted is None:
+                return
+            if seg_id is None or self._last_emitted.seg_id == seg_id:
+                self._last_emitted = None
 
     @property
     def has_pending(self) -> bool:
-        return self._pending is not None
+        with self._lock:
+            return self._pending is not None
 
     @property
     def pending_text(self) -> str:
-        return self._pending.en if self._pending is not None else ""
+        with self._lock:
+            pend = self._pending
+            return pend.en if pend is not None else ""
 
     @property
     def effective_silence_timeout_s(self) -> float:
-        if self._pending is not None and self._pending.is_micro_hold:
-            return min(0.75, self.micro_hold_timeout_s)
-        return self.pending_silence_timeout_s
+        with self._lock:
+            pend = self._pending
+            if pend is not None and pend.is_micro_hold:
+                return min(0.75, self.micro_hold_timeout_s)
+            return self.pending_silence_timeout_s
 
     def is_stale_by_wall_clock(self, now_mono: float | None = None) -> bool:
-        if self._pending is None:
-            return False
-        now = time.monotonic() if now_mono is None else float(now_mono)
-        age = now - self._pending.updated_mono
-        if self._pending.is_micro_hold:
-            return age >= self.micro_hold_timeout_s
-        return age >= max(2.6, self.pending_silence_timeout_s + 1.0)
+        with self._lock:
+            pend = self._pending
+            if pend is None:
+                return False
+            now = time.monotonic() if now_mono is None else float(now_mono)
+            age = now - pend.updated_mono
+            if pend.is_micro_hold:
+                return age >= self.micro_hold_timeout_s
+            return age >= max(2.6, self.pending_silence_timeout_s + 1.0)
 
     def record_emitted(self, seg_id: int, start_ms: int, end_ms: int, en: str) -> None:
-        self._last_emitted = _EmittedClause(
-            seg_id=seg_id,
-            start_ms=start_ms,
-            end_ms=end_ms,
-            en=en,
-            has_terminal_punct=has_terminal_sentence_punct(en),
-        )
+        with self._lock:
+            self._last_emitted = _EmittedClause(
+                seg_id=seg_id,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                en=en,
+                has_terminal_punct=has_terminal_sentence_punct(en),
+            )
 
     def push_final(
+        self,
+        start_ms: int,
+        end_ms: int,
+        en: str,
+        *,
+        asr_ms: int = 0,
+        device: str = "",
+        forced_split: bool = False,
+        allow_pending_hold: bool = True,
+        now_mono: float | None = None,
+    ) -> list[AggregatedAction]:
+        with self._lock:
+            return self._push_final_locked(
+                start_ms,
+                end_ms,
+                en,
+                asr_ms=asr_ms,
+                device=device,
+                forced_split=forced_split,
+                allow_pending_hold=allow_pending_hold,
+                now_mono=now_mono,
+            )
+
+    def _push_final_locked(
         self,
         start_ms: int,
         end_ms: int,
@@ -880,20 +915,22 @@ class SentenceAggregator:
                 and retro_ok
             ):
                 stitched = stitch_english_clauses(prev.en, cleaned)
-                if stitched != prev.en:
-                    actions.append(
-                        AggregatedAction(
-                            kind="merge_existing",
-                            target_seg_id=prev.seg_id,
-                            start_ms=prev.start_ms,
-                            end_ms=max(prev.end_ms, e_ms),
-                            en=stitched,
-                            asr_ms=asr_ms,
-                            device=device,
-                            merged=True,
-                        )
-                    )
+                if stitched == prev.en:
+                    # 100% overlap duplicate of prev.en -> drop cleanly without re-emitting.
                     return actions
+                actions.append(
+                    AggregatedAction(
+                        kind="merge_existing",
+                        target_seg_id=prev.seg_id,
+                        start_ms=prev.start_ms,
+                        end_ms=max(prev.end_ms, e_ms),
+                        en=stitched,
+                        asr_ms=asr_ms,
+                        device=device,
+                        merged=True,
+                    )
+                )
+                return actions
 
         # Step 3: Tier 1 hold — full dangling hold in steady mode, or bounded micro-hold
         # ONLY for hard-dangling tails (<= 900ms, <= 14 words) in fast mode.
@@ -971,38 +1008,41 @@ class SentenceAggregator:
     def flush_if_stale(
         self, *, silent_seconds: float = 0.0, now_mono: float | None = None
     ) -> AggregatedAction | None:
-        if self._pending is None:
-            return None
-        now = time.monotonic() if now_mono is None else float(now_mono)
-        age = now - self._pending.updated_mono
-        if self._pending.is_micro_hold:
-            if (
-                silent_seconds >= min(0.75, self.micro_hold_timeout_s)
-                or age >= self.micro_hold_timeout_s
+        with self._lock:
+            pend = self._pending
+            if pend is None:
+                return None
+            now = time.monotonic() if now_mono is None else float(now_mono)
+            age = now - pend.updated_mono
+            if pend.is_micro_hold:
+                if (
+                    silent_seconds >= min(0.75, self.micro_hold_timeout_s)
+                    or age >= self.micro_hold_timeout_s
+                ):
+                    return self.flush()
+                return None
+            if silent_seconds >= self.pending_silence_timeout_s or age >= max(
+                2.6, self.pending_silence_timeout_s + 1.0
             ):
                 return self.flush()
             return None
-        if silent_seconds >= self.pending_silence_timeout_s or age >= max(
-            2.6, self.pending_silence_timeout_s + 1.0
-        ):
-            return self.flush()
-        return None
 
     def flush(self) -> AggregatedAction | None:
         """Unconditionally flush any pending dangling clause (on EOF, stop, or long silence)."""
-        if self._pending is None:
-            return None
-        pend = self._pending
-        self._pending = None
-        return AggregatedAction(
-            kind="emit_new",
-            start_ms=pend.start_ms,
-            end_ms=pend.end_ms,
-            en=pend.en,
-            asr_ms=pend.asr_ms,
-            device=pend.device,
-            merged=pend.merged_count > 0,
-        )
+        with self._lock:
+            if self._pending is None:
+                return None
+            pend = self._pending
+            self._pending = None
+            return AggregatedAction(
+                kind="emit_new",
+                start_ms=pend.start_ms,
+                end_ms=pend.end_ms,
+                en=pend.en,
+                asr_ms=pend.asr_ms,
+                device=pend.device,
+                merged=pend.merged_count > 0,
+            )
 
 
 @dataclass(frozen=True)
@@ -1274,15 +1314,18 @@ def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
         num = float(val)
     except (TypeError, ValueError):
         return default
-    if num != num:
+    if not math.isfinite(num):
         return default
     return round(max(lo, min(hi, num)), 2)
 
 
 def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     try:
-        num = int(round(float(val)))
-    except (TypeError, ValueError):
+        num_f = float(val)
+        if not math.isfinite(num_f):
+            return default
+        num = int(round(num_f))
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, num))
 
@@ -1291,8 +1334,11 @@ def _parse_optional_coord(val: Any, default: int | None) -> int | None:
     if val is None or val == "":
         return None
     try:
-        num = int(round(float(val)))
-    except (TypeError, ValueError):
+        num_f = float(val)
+        if not math.isfinite(num_f):
+            return default
+        num = int(round(num_f))
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(-7680, min(7680, num))
 
@@ -1331,7 +1377,10 @@ class SettingsStore:
             return AppSettings()
 
         base = AppSettings()
-        schema_ver = int(raw.get("settings_schema_version", 1) or 1)
+        try:
+            schema_ver = int(raw.get("settings_schema_version", 1) or 1)
+        except (TypeError, ValueError, OverflowError):
+            schema_ver = 1
         migrated = False
         if schema_ver < SETTINGS_SCHEMA_VERSION:
             # Automatically migrate sluggish v0.3.0 defaults to zero-lag live sync defaults
@@ -2947,9 +2996,8 @@ class LivePipelineController:
         for seg in self._segments:
             if seg.id >= seg_id:
                 continue
-            if seg.is_final and not seg.edited and seg.en.strip():
-                if seg.translating or not seg.zh:
-                    return True
+            if seg.is_final and not seg.edited and seg.en.strip() and seg.translating:
+                return True
         return False
 
     def _refine_worker_loop(self, session_token: int) -> None:
@@ -3179,7 +3227,10 @@ class LivePipelineController:
                 last_provider = res.provider
             if res.error:
                 last_error = res.error
-            if not res.zh:
+            failed_without_progress = bool(res.error) and not (
+                res.fallback_used and not seg.zh and res.zh
+            )
+            if not res.zh or failed_without_progress:
                 continue
 
             evt_to_publish: dict[str, Any] | None = None
@@ -3465,7 +3516,14 @@ class LivePipelineController:
         try:
             self._asr_queue.put(_EOFMarker(session_token=token), timeout=2.0)
         except queue.Full:
-            self._asr_queue.put_nowait(_EOFMarker(session_token=token))
+            try:
+                self._asr_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._asr_queue.put_nowait(_EOFMarker(session_token=token))
+            except queue.Full:
+                pass
 
     def _handle_source_error(self, token: int, message: str) -> None:
         with self._lock:
@@ -3495,8 +3553,15 @@ class LivePipelineController:
                 try:
                     self._asr_queue.put(None, timeout=1.0)
                 except queue.Full:
-                    self._drain_queues()
-                    self._asr_queue.put_nowait(None)
+                    while True:
+                        try:
+                            self._asr_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                    try:
+                        self._asr_queue.put_nowait(None)
+                    except queue.Full:
+                        pass
                 if threading.current_thread() is not asr_worker:
                     asr_worker.join(timeout=8.0)
             self._asr_thread = None

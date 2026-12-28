@@ -150,6 +150,36 @@ class SileroStreamingVAD:
         return self._last_prob
 
 
+def _decode_pcm_bytes(
+    raw_bytes: bytes,
+    *,
+    sample_width: int = 2,
+    is_float: bool = False,
+) -> np.ndarray:
+    """Decode interleaved PCM bytes safely, trimming any partial trailing frame bytes."""
+    if not raw_bytes:
+        return np.empty(0, dtype=np.float32)
+    if is_float:
+        elem_size = 4
+    elif sample_width in (1, 2, 4):
+        elem_size = sample_width
+    else:
+        raise ValueError(f"Unsupported PCM sample_width={sample_width}")
+
+    aligned = (len(raw_bytes) // elem_size) * elem_size
+    if aligned == 0:
+        return np.empty(0, dtype=np.float32)
+    buf = raw_bytes if aligned == len(raw_bytes) else raw_bytes[:aligned]
+
+    if is_float:
+        return np.frombuffer(buf, dtype=np.float32).astype(np.float32, copy=False)
+    if sample_width == 2:
+        return np.frombuffer(buf, dtype=np.int16).astype(np.float32) / 32768.0
+    if sample_width == 4:
+        return np.frombuffer(buf, dtype=np.int32).astype(np.float32) / 2147483648.0
+    return (np.frombuffer(buf, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+
+
 def pcm_to_mono_16k_float32(
     raw_bytes: bytes,
     sample_rate: int,
@@ -166,16 +196,7 @@ def pcm_to_mono_16k_float32(
     if not raw_bytes or sample_rate <= 0 or channels <= 0:
         return np.empty(0, dtype=np.float32)
 
-    if is_float:
-        samples = np.frombuffer(raw_bytes, dtype=np.float32).astype(np.float32, copy=False)
-    elif sample_width == 2:
-        samples = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-    elif sample_width == 4:
-        samples = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
-    elif sample_width == 1:
-        samples = (np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-    else:
-        raise ValueError(f"Unsupported PCM sample_width={sample_width}")
+    samples = _decode_pcm_bytes(raw_bytes, sample_width=sample_width, is_float=is_float)
 
     usable = (samples.size // channels) * channels
     if usable == 0:
@@ -240,16 +261,7 @@ class _StatefulResampler:
     ) -> np.ndarray:
         if not raw_bytes:
             return np.empty(0, dtype=np.float32)
-        if is_float:
-            samples = np.frombuffer(raw_bytes, dtype=np.float32).astype(np.float32, copy=False)
-        elif sample_width == 2:
-            samples = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-        elif sample_width == 4:
-            samples = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
-        elif sample_width == 1:
-            samples = (np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-        else:
-            raise ValueError(f"Unsupported PCM sample_width={sample_width}")
+        samples = _decode_pcm_bytes(raw_bytes, sample_width=sample_width, is_float=is_float)
 
         usable = (samples.size // self.channels) * self.channels
         if usable == 0:
@@ -1095,16 +1107,48 @@ class MediaFileAudioSource:
         chunk_bytes = chunk_samples * 4
         start_wall = time.monotonic()
         emitted_samples = 0
+        remainder = b""
+        stderr_tail: deque[bytes] = deque()
+        stderr_bytes = 0
+        stderr_max_bytes = 16_384
+
+        def _drain_stderr() -> None:
+            nonlocal stderr_bytes
+            err_pipe = proc.stderr
+            if err_pipe is None:
+                return
+            try:
+                while True:
+                    chunk = err_pipe.read(4096)
+                    if not chunk:
+                        break
+                    stderr_tail.append(chunk)
+                    stderr_bytes += len(chunk)
+                    while stderr_bytes > stderr_max_bytes and len(stderr_tail) > 1:
+                        stderr_bytes -= len(stderr_tail.popleft())
+            except Exception:
+                pass
+
+        stderr_thread: threading.Thread | None = None
+        if proc.stderr is not None:
+            stderr_thread = threading.Thread(
+                target=_drain_stderr,
+                name="media-ffmpeg-stderr",
+                daemon=True,
+            )
+            stderr_thread.start()
 
         try:
             while not self._stop_event.is_set():
                 raw = proc.stdout.read(chunk_bytes)
                 if not raw:
                     break
-                usable = (len(raw) // 4) * 4
+                buf = remainder + raw if remainder else raw
+                usable = (len(buf) // 4) * 4
+                remainder = buf[usable:]
                 if usable == 0:
                     continue
-                samples = np.frombuffer(raw[:usable], dtype=np.float32).copy()
+                samples = np.frombuffer(buf[:usable], dtype=np.float32).copy()
                 self.on_pcm(samples)
                 emitted_samples += samples.size
 
@@ -1118,12 +1162,10 @@ class MediaFileAudioSource:
 
             if not self._stop_event.is_set():
                 ret = proc.wait(timeout=5)
+                if stderr_thread is not None:
+                    stderr_thread.join(timeout=1.0)
                 if ret != 0 and emitted_samples == 0:
-                    err_text = (
-                        (proc.stderr.read() if proc.stderr else b"")
-                        .decode("utf-8", errors="replace")
-                        .strip()
-                    )
+                    err_text = b"".join(stderr_tail).decode("utf-8", errors="replace").strip()
                     if self.on_error is not None:
                         self.on_error(f"ffmpeg 解码失败：{err_text or f'exit {ret}'}")
                     return
@@ -1134,6 +1176,8 @@ class MediaFileAudioSource:
                 self.on_error(f"演示音频流读取异常：{exc}")
         finally:
             self._terminate_proc()
+            if stderr_thread is not None and stderr_thread.is_alive():
+                stderr_thread.join(timeout=1.0)
 
     def _terminate_proc(self) -> None:
         with self._proc_lock:

@@ -9,6 +9,7 @@ import ctypes
 import gc
 import importlib.util
 import logging
+import math
 import os
 import re
 import subprocess
@@ -224,7 +225,11 @@ _HALLUCINATION_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b(?:amara\.org|mbc\s+news|please\s+(?:like\s+and\s+)?subscribe|don'?t\s+forget\s+to\s+subscribe)\b",
         re.IGNORECASE,
     ),
-    re.compile(r"\b(?:www\.[a-z0-9.-]+\.[a-z]{2,}|https?://\S+)\b", re.IGNORECASE),
+    re.compile(
+        r"^(?:(?:visit|see|at|for\s+more\s+(?:info|information)\s+visit)\s+)?"
+        r"(?:www\.[a-z0-9.-]+\.[a-z]{2,}\S*|https?://\S+)[\s.!?]*$",
+        re.IGNORECASE,
+    ),
     re.compile(r"^(?:\[[^\]]{1,32}\]|\([^)]{1,32}\))$"),
     re.compile(r"^[\s.,!?…\-–—♪🎵*#\[\]()]+$"),
 )
@@ -310,7 +315,14 @@ def _query_nvidia_smi() -> tuple[str, int]:
             for line in proc.stdout.splitlines():
                 parts = [p.strip() for p in line.split(",")]
                 if parts and parts[0]:
-                    vram = int(float(parts[1])) if len(parts) > 1 and parts[1].isdigit() else 0
+                    vram = 0
+                    if len(parts) > 1:
+                        try:
+                            vram_val = float(parts[1])
+                            if math.isfinite(vram_val) and vram_val > 0:
+                                vram = int(vram_val)
+                        except ValueError:
+                            vram = 0
                     return parts[0], vram
     except Exception:
         pass
@@ -1000,7 +1012,7 @@ class FasterWhisperASR:
             )
 
         rms = float(np.sqrt(float(np.mean(arr * arr)) + 1e-12))
-        if rms < 0.002:
+        if not math.isfinite(rms) or rms < 0.002:
             return ASRResult(
                 text="",
                 language="en",
@@ -1029,20 +1041,52 @@ class FasterWhisperASR:
         except Exception as exc:
             if device == "cuda":
                 logger.warning("Runtime CUDA transcribe failed; switching to CPU int8: %s", exc)
+                old_model_ref: Any | None = None
                 with self._lock:
-                    factory = self._get_factory()
-                    model_ref = (
-                        str(_find_cached_model_snapshot(model_name, self._cache_dir) or model_name)
-                        if self._model_factory is None
-                        else model_name
-                    )
-                    self._model = self._instantiate_and_warmup(factory, model_ref, "cpu", "int8")
+                    if self._model is not model or self._loaded_signature != sig:
+                        return ASRResult(
+                            text="",
+                            language="en",
+                            elapsed_ms=0,
+                            device=self._active_device,
+                            compute_type=self._active_compute_type,
+                        )
+                    old_model_ref = self._model
+                    self._model = None
+                    self._loaded_signature = None
+
+                inner = getattr(old_model_ref, "model", None)
+                if inner is not None and hasattr(inner, "unload_model"):
+                    try:
+                        inner.unload_model(to_cpu=False)
+                    except Exception:
+                        pass
+                del inner, old_model_ref, model
+                gc.collect()
+
+                factory = self._get_factory()
+                model_ref = (
+                    str(_find_cached_model_snapshot(model_name, self._cache_dir) or model_name)
+                    if self._model_factory is None
+                    else model_name
+                )
+                cpu_model = self._instantiate_and_warmup(factory, model_ref, "cpu", "int8")
+                with self._lock:
+                    if (self._model_name, self._device_mode) != sig:
+                        return ASRResult(
+                            text="",
+                            language="en",
+                            elapsed_ms=0,
+                            device=self._active_device,
+                            compute_type=self._active_compute_type,
+                        )
+                    self._model = cpu_model
                     self._active_device = "cpu"
                     self._active_compute_type = "int8"
                     self._active_device_label = "CPU int8"
                     self._loaded_signature = sig
                     self._fallback_reason = f"CUDA 运行时异常，已自动切换至 CPU int8 ({exc})"
-                    model = self._model
+                    model = cpu_model
                     device = "cpu"
                     compute_type = "int8"
                 texts, max_no_speech = self._run_transcribe_once(

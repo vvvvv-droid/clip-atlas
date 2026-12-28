@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import mimetypes
 import queue
 import re
@@ -61,6 +62,8 @@ def _is_loopback_host_header(raw_host: str) -> bool:
     host = (raw_host or "").strip()
     if not host:
         return True
+    if any(ch in host for ch in ("@", "/", "\\", "?", "#")):
+        return False
     try:
         parsed = urllib.parse.urlsplit(f"http://{host}")
         _ = parsed.port
@@ -69,14 +72,18 @@ def _is_loopback_host_header(raw_host: str) -> bool:
     hostname = (parsed.hostname or "").lower()
     if hostname not in _LOOPBACK_HOSTS:
         return False
-    return not (
-        parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment
+    return (
+        parsed.username is None
+        and parsed.password is None
+        and not parsed.path
+        and not parsed.query
+        and not parsed.fragment
     )
 
 
 def _is_loopback_origin(raw_origin: str) -> bool:
     origin = (raw_origin or "").strip()
-    if not origin:
+    if not origin or any(ch in origin for ch in ("@", "?", "#")):
         return False
     try:
         parsed = urllib.parse.urlsplit(origin)
@@ -89,8 +96,8 @@ def _is_loopback_origin(raw_origin: str) -> bool:
     if hostname not in _LOOPBACK_HOSTS:
         return False
     return (
-        not parsed.username
-        and not parsed.password
+        parsed.username is None
+        and parsed.password is None
         and parsed.path in ("", "/")
         and not parsed.query
         and not parsed.fragment
@@ -108,10 +115,46 @@ def _url_origin_tuple(raw_url: str) -> tuple[str, str, int] | None:
         return None
     scheme = parsed.scheme.lower()
     host = (parsed.hostname or "").lower()
-    if scheme not in {"http", "https"} or not host:
+    if (
+        scheme not in {"http", "https"}
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+    ):
         return None
     effective_port = port if port is not None else (443 if scheme == "https" else 80)
     return (scheme, host, effective_port)
+
+
+def _optional_str_field(payload: dict[str, Any], key: str) -> str | None:
+    val = payload.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f"参数 {key} 必须为字符串。")
+    return val
+
+
+def _parse_int_field(raw: Any, label: str) -> int:
+    if isinstance(raw, bool):
+        raise ValueError(f"参数 {label} 必须为整数。")
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"无效的整数参数 {label}。") from exc
+
+
+def _parse_finite_float_field(raw: Any, label: str) -> float:
+    if isinstance(raw, bool):
+        raise ValueError(f"参数 {label} 必须为数字。")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"无效的数字参数 {label}。") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"参数 {label} 不能为 NaN 或无穷大。")
+    return val
 
 
 mimetypes.add_type("application/javascript; charset=utf-8", ".js")
@@ -217,14 +260,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return origin
         return None
 
+    def _drain_small_body(self) -> None:
+        """Drain small unread POST bodies before early 403/415 close to avoid Win32 TCP RST."""
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return
+        if 0 < length <= 65_536:
+            try:
+                self.rfile.read(length)
+            except OSError:
+                pass
+
     def _check_request_security(self, *, is_mutation: bool, api_route: bool) -> bool:
         host = (self.headers.get("Host") or "").strip()
         if host and not _is_loopback_host_header(host):
+            if is_mutation:
+                self._drain_small_body()
             self._send_json({"ok": False, "error": "Forbidden Host header."}, status=403)
+            return False
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site == "cross-site" and (is_mutation or api_route):
+            if is_mutation:
+                self._drain_small_body()
+            self._send_json({"ok": False, "error": "Forbidden cross-site request."}, status=403)
             return False
         origin = (self.headers.get("Origin") or "").strip()
         if origin and not _is_loopback_origin(origin):
             if is_mutation or api_route:
+                if is_mutation:
+                    self._drain_small_body()
                 self._send_json(
                     {"ok": False, "error": "Forbidden cross-origin request."}, status=403
                 )
@@ -235,6 +301,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if has_body:
                 ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if ctype != "application/json":
+                    self._drain_small_body()
                     self._send_json(
                         {"ok": False, "error": "Content-Type must be application/json."},
                         status=415,
@@ -475,7 +542,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json({"ok": False, "error": f"Not found: {path}"}, status=404)
-        except (ValueError, OSError) as exc:
+        except (ValueError, TypeError, OSError) as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
         except ClipAtlasError as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=400)
@@ -617,8 +684,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _handle_live_retranslate(self, payload: dict[str, Any]) -> None:
         raw_ids = payload.get("segment_ids")
         seg_ids: list[int] | None = None
-        if isinstance(raw_ids, list):
-            seg_ids = [int(x) for x in raw_ids]
+        if raw_ids is not None:
+            if not isinstance(raw_ids, list):
+                raise ValueError("参数 segment_ids 必须为数组。")
+            seg_ids = [_parse_int_field(x, "segment_ids[]") for x in raw_ids]
         only_unrefined = bool(payload.get("only_unrefined", False))
         res = self.ctx.pipeline.retranslate_segments(
             segment_ids=seg_ids, only_unrefined=only_unrefined
@@ -752,15 +821,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             str(raw_media).strip() if isinstance(raw_media, str) and raw_media.strip() else None
         )
         raw_rate = payload.get("playback_rate")
-        playback_rate = None if raw_rate is None else float(raw_rate)
+        playback_rate = (
+            None if raw_rate is None else _parse_finite_float_field(raw_rate, "playback_rate")
+        )
         raw_pacing = payload.get("pacing")
         pacing = (
             str(raw_pacing).strip() if isinstance(raw_pacing, str) and raw_pacing.strip() else None
         )
         raw_max_dur = payload.get("max_duration_s")
-        max_duration_s = None if raw_max_dur is None else float(raw_max_dur)
+        max_duration_s = (
+            None
+            if raw_max_dur is None
+            else _parse_finite_float_field(raw_max_dur, "max_duration_s")
+        )
         raw_interval = payload.get("mock_interval_ms")
-        mock_interval = 250 if raw_interval is None else int(raw_interval)
+        mock_interval = (
+            250 if raw_interval is None else _parse_int_field(raw_interval, "mock_interval_ms")
+        )
         res = self.ctx.pipeline.start(
             device_id=device_id,
             source_mode=str(payload.get("source_mode") or "loopback"),
@@ -791,7 +868,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _handle_live_star(self, payload: dict[str, Any]) -> None:
         if "id" not in payload:
             raise ValueError("缺少参数 id。")
-        seg_id = int(payload["id"])
+        seg_id = _parse_int_field(payload["id"], "id")
         starred = (
             None
             if "starred" not in payload or payload["starred"] is None
@@ -802,7 +879,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _handle_live_edit(self, payload: dict[str, Any]) -> None:
         if "id" not in payload:
             raise ValueError("缺少参数 id。")
-        seg_id = int(payload["id"])
+        seg_id = _parse_int_field(payload["id"], "id")
         en = str(payload["en"]) if "en" in payload and payload["en"] is not None else None
         zh = str(payload["zh"]) if "zh" in payload and payload["zh"] is not None else None
         self._send_json(self.ctx.pipeline.edit_segment(seg_id, en=en, zh=zh))
@@ -813,9 +890,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         res = export_live_session_to_file(
             segments=segments,
             fmt=str(payload.get("format") or "srt"),
-            title=payload.get("title"),
-            output_path=payload.get("output_path"),
-            output_dir=payload.get("output_dir"),
+            title=_optional_str_field(payload, "title"),
+            output_path=_optional_str_field(payload, "output_path"),
+            output_dir=_optional_str_field(payload, "output_dir"),
             starred_only=bool(payload.get("starred_only", False)),
             default_out_dir=self.ctx.output_dir,
             secret_to_guard=settings.api_key,
@@ -824,14 +901,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_live_export_atlas(self, payload: dict[str, Any]) -> None:
         segments, session_media = self.ctx.pipeline.get_segments_snapshot()
-        raw_media = str(payload.get("media_path") or "").strip()
+        raw_media = (_optional_str_field(payload, "media_path") or "").strip()
         override_media = Path(raw_media) if raw_media else session_media
         settings = self.ctx.settings_store.get()
         res = export_live_session_to_atlas(
             segments=segments,
-            title=payload.get("title"),
-            output_path=payload.get("output_path"),
-            output_dir=payload.get("output_dir"),
+            title=_optional_str_field(payload, "title"),
+            output_path=_optional_str_field(payload, "output_path"),
+            output_dir=_optional_str_field(payload, "output_dir"),
             media_path=override_media,
             default_out_dir=self.ctx.output_dir,
             registry=self.ctx.registry,
@@ -842,17 +919,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_atlas_build(self, payload: dict[str, Any]) -> None:
         raw_subs = payload.get("subtitle_paths")
+        if raw_subs is not None and not isinstance(raw_subs, list):
+            raise ValueError("参数 subtitle_paths 必须为数组。")
         sub_list = [str(s) for s in raw_subs] if isinstance(raw_subs, list) else None
+        raw_ep = payload.get("episode")
+        episode = 0 if raw_ep is None or raw_ep == "" else _parse_int_field(raw_ep, "episode")
         settings = self.ctx.settings_store.get()
         res = build_atlas_from_input(
-            input_target=str(payload.get("input_target") or ""),
+            input_target=(_optional_str_field(payload, "input_target") or ""),
             subtitle_paths=sub_list,
-            title=payload.get("title"),
+            title=_optional_str_field(payload, "title"),
             download=bool(payload.get("download", False)),
             rss=bool(payload.get("rss", False)),
-            episode=int(payload.get("episode") or 0),
-            output_dir=payload.get("output_dir"),
-            output_path=payload.get("output_path"),
+            episode=episode,
+            output_dir=_optional_str_field(payload, "output_dir"),
+            output_path=_optional_str_field(payload, "output_path"),
             default_out_dir=self.ctx.output_dir,
             registry=self.ctx.registry,
             recent_store=self.ctx.recent_store,
@@ -970,11 +1051,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             pass
 
     def _serve_ui_file(self, relative_path: str) -> None:
+        if "\x00" in relative_path:
+            self._send_json({"ok": False, "error": "Forbidden path."}, status=403)
+            return
         ui_root = self.ctx.ui_dir.resolve()
-        candidate = (ui_root / relative_path.lstrip("/")).resolve()
         try:
+            candidate = (ui_root / relative_path.lstrip("/")).resolve()
             candidate.relative_to(ui_root)
-        except ValueError:
+        except (ValueError, OSError):
             self._send_json({"ok": False, "error": "Forbidden path."}, status=403)
             return
         if not candidate.is_file():

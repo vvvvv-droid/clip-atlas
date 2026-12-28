@@ -1571,3 +1571,455 @@ def test_runtime_endpoints_status_release_memory_and_cuda_install_remove(
         assert not (rt_dir / CUDA_PENDING_REMOVE_MARKER).exists()
     finally:
         studio_server.ctx.broadcaster.unsubscribe(sub_q)
+
+
+# ---------------------------------------------------------------------------
+# 10. Phase-2 Regression & Mutant-Killer Suite (LivePipeline + ASREngine)
+# ---------------------------------------------------------------------------
+
+
+def test_live_pipeline_bugfixes_thread_safety_eof_retranslate_and_clamp(
+    tmp_path: Path,
+) -> None:
+    import backend.live_pipeline as lp_mod
+    from backend.audio_capture import AudioSegment
+    from backend.live_pipeline import _EOFMarker, _parse_hf_mirror, is_hard_dangling_clause
+
+    # 1) _clamp_float / _clamp_int / _parse_optional_coord handle inf/nan without OverflowError
+    store = SettingsStore(data_dir=tmp_path / "cfg_inf")
+    before = store.get()
+    after = store.update(
+        {
+            "overlay_font_size": "inf",
+            "overlay_x": "1e400",
+            "overlay_y": "-inf",
+            "overlay_opacity": "inf",
+            "chunk_seconds": "nan",
+            "api_model": "",
+            "idle_unload_s": 0,
+        }
+    )
+    assert after.overlay_font_size == before.overlay_font_size
+    assert after.overlay_x == before.overlay_x
+    assert after.overlay_y == before.overlay_y
+    assert after.overlay_opacity == before.overlay_opacity
+    assert after.chunk_seconds == before.chunk_seconds
+    assert after.api_model == before.api_model
+    assert after.idle_unload_s == 0
+
+    # Corrupted settings_schema_version in settings.json migrates safely instead of crashing
+    bad_dir = tmp_path / "cfg_bad_ver"
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    (bad_dir / "settings.json").write_text(
+        json.dumps(
+            {
+                "settings_schema_version": "corrupted",
+                "chunk_seconds": 4.2,
+                "subtitle_mode": "steady",
+            }
+        ),
+        encoding="utf-8",
+    )
+    migrated = SettingsStore(data_dir=bad_dir).get()
+    assert migrated.chunk_seconds == 2.4
+    assert migrated.subtitle_mode == "fast"
+
+    # _parse_hf_mirror variants
+    assert _parse_hf_mirror(True, "auto") == "on"
+    assert _parse_hf_mirror(False, "auto") == "off"
+    assert _parse_hf_mirror("auto", "off") == "auto"
+    assert _parse_hf_mirror("0", "auto") == "off"
+    assert _parse_hf_mirror("1", "auto") == "on"
+    assert _parse_hf_mirror("weird", "auto") == "auto"
+
+    # 2) split_into_sentence_units preserves mid-sentence ellipses; has_terminal_sentence_punct edge cases
+    assert split_into_sentence_units("I was thinking... maybe we should wait.") == [
+        "I was thinking... maybe we should wait."
+    ]
+    assert lp_mod.has_terminal_sentence_punct("") is False
+    assert lp_mod.has_terminal_sentence_punct("Wait...") is False
+    assert lp_mod.has_terminal_sentence_punct("Dr.") is False
+    assert is_hard_dangling_clause("") is False
+
+    # compute_reading_ms Latin token * 2 weight (5 CJK chars + 2 Latin tokens * 2 = 9 units)
+    assert compute_reading_ms("使用 GPU 加速", is_final=True) == max(2400, (4 + 2) * 185 + 1250)
+    assert (
+        compute_reading_ms("使用 Transformer 和 PyTorch 加速", is_final=True)
+        == (5 + 4) * 185 + 1250
+    )
+
+    # 3) SentenceAggregator: Step 2 duplicate dropped + thread-safety under concurrent access + micro-hold boundaries
+    agg = SentenceAggregator(max_merge_gap_ms=2200, micro_hold_timeout_s=0.9)
+    agg.record_emitted(
+        seg_id=1, start_ms=0, end_ms=2000, en="Large language models predict next token"
+    )
+    assert agg.push_final(2100, 2600, "predict next token") == []
+
+    # Exact retro_gap boundary (gap_ms == 1600 in fast mode)
+    agg.reset()
+    agg.record_emitted(seg_id=2, start_ms=0, end_ms=2000, en="Models predict next token")
+    m_edge = agg.push_final(3600, 4200, "cleanly.", allow_pending_hold=False)
+    assert len(m_edge) == 1 and m_edge[0].kind == "merge_existing"
+
+    # Micro-hold effective_silence_timeout_s & is_stale_by_wall_clock & non-rehold
+    agg.reset()
+    agg.push_final(0, 800, "Because the", allow_pending_hold=False, now_mono=10.0)
+    assert agg.effective_silence_timeout_s == 0.75
+    assert agg.is_stale_by_wall_clock(10.5) is False
+    assert agg.is_stale_by_wall_clock(10.95) is True
+    out_mh = agg.push_final(900, 1400, "model is", allow_pending_hold=False, now_mono=10.4)
+    assert len(out_mh) == 1 and out_mh[0].kind == "emit_new"  # micro-hold emits, never re-holds
+
+    # Steady-mode wall-clock staleness
+    agg.reset()
+    agg.push_final(0, 800, "Because the", allow_pending_hold=True, now_mono=20.0)
+    assert agg.is_stale_by_wall_clock(21.0) is False
+    assert agg.is_stale_by_wall_clock(23.0) is True
+
+    # Multi-thread stress on SentenceAggregator (zero AttributeError!)
+    agg.reset()
+    errors: list[Exception] = []
+
+    def _writer() -> None:
+        try:
+            for i in range(400):
+                agg.push_final(i * 100, i * 100 + 80, "Because the", allow_pending_hold=True)
+                agg.flush()
+        except Exception as exc:
+            errors.append(exc)
+
+    def _reader() -> None:
+        try:
+            for _ in range(400):
+                _ = agg.has_pending
+                _ = agg.pending_text
+                _ = agg.effective_silence_timeout_s
+                _ = agg.is_stale_by_wall_clock()
+        except Exception as exc:
+            errors.append(exc)
+
+    tw = threading.Thread(target=_writer)
+    tr_th = threading.Thread(target=_reader)
+    tw.start()
+    tr_th.start()
+    tw.join(timeout=5.0)
+    tr_th.join(timeout=5.0)
+    assert errors == []
+
+    # 4) LocalAgreementTracker: comma-split on 18+ words, prefix update, short hypothesis
+    tracker = LocalAgreementTracker()
+    long_run = (
+        "When large language models process very long context windows during streaming inference, "
+        "every single attention layer updates representations smoothly"
+    )
+    tracker.update(long_run)
+    u_long = tracker.update(long_run)
+    assert u_long.flush_clause is not None and u_long.flush_clause.endswith(",")
+    assert u_long.changed is True
+    # Shorter follow-up than confirmed_len falls back to words cleanly
+    tracker2 = LocalAgreementTracker()
+    tracker2.update("one two three four five")
+    tracker2.update("one two three four five")
+    u_short = tracker2.update("one two")
+    assert u_short.display_text == "one two"
+
+    # 5) _handle_media_eof on FULL _asr_queue MUST NOT raise queue.Full and delivers _EOFMarker!
+    broadcaster = SSEBroadcaster()
+    ctrl = LivePipelineController(
+        settings_store=store,
+        broadcaster=broadcaster,
+        asr_engine=FasterWhisperASR(
+            model_name="tiny.en",
+            device_mode="cpu",
+            cache_dir=tmp_path / "models",
+            model_factory=lambda *a, **kw: type(
+                "M", (), {"transcribe": lambda self, *a, **kw: ([], {})}
+            )(),
+        ),
+        translator=SubtitleTranslator(
+            TranslatorConfig(
+                mode="openai",
+                api_base="https://api.example.com/v1",
+                api_key="sk-test-bad",
+                api_model="deepseek-chat",
+                fallback_to_free=False,
+            ),
+            http_opener=lambda req, t: (401, b'{"error":"unauthorized"}'),
+        ),
+    )
+    ctrl._running = True
+    ctrl._session_token = 7
+    dummy_seg = AudioSegment(
+        audio=np.zeros(1600, dtype=np.float32), start_ms=0, end_ms=100, is_final=False
+    )
+    while not ctrl._asr_queue.full():
+        ctrl._asr_queue.put_nowait(dummy_seg)
+    ctrl._handle_media_eof(7)
+    drained = []
+    while not ctrl._asr_queue.empty():
+        drained.append(ctrl._asr_queue.get_nowait())
+    assert any(isinstance(x, _EOFMarker) and x.session_token == 7 for x in drained)
+
+    # 6) _has_earlier_unready_segment_locked MUST NOT stall 600ms on failed/empty non-translating cue!
+    ctrl._segments = [
+        LiveSegment(
+            id=1,
+            start_ms=0,
+            end_ms=1000,
+            en="Failed earlier cue.",
+            zh="",
+            is_final=True,
+            latency_ms=10,
+            translating=False,
+        ),
+        LiveSegment(
+            id=2,
+            start_ms=1100,
+            end_ms=2000,
+            en="Second cue.",
+            zh="初稿",
+            is_final=True,
+            latency_ms=10,
+            translating=False,
+        ),
+    ]
+    assert ctrl._has_earlier_unready_segment_locked(2) is False
+    ctrl._segments[0] = LiveSegment(
+        id=1,
+        start_ms=0,
+        end_ms=1000,
+        en="Still translating.",
+        zh="",
+        is_final=True,
+        latency_ms=10,
+        translating=True,
+    )
+    assert ctrl._has_earlier_unready_segment_locked(2) is True
+
+    # 7) retranslate_segments on 100% API failure MUST return ok=False and updated=0 (NOT ok=True!)
+    ctrl._segments = [
+        LiveSegment(
+            id=1,
+            start_ms=0,
+            end_ms=1000,
+            en="Sentence one.",
+            zh="旧译文一",
+            is_final=True,
+            latency_ms=10,
+        ),
+        LiveSegment(
+            id=2,
+            start_ms=1100,
+            end_ms=2000,
+            en="Sentence two.",
+            zh="旧译文二",
+            is_final=True,
+            latency_ms=10,
+        ),
+    ]
+    ret_fail = ctrl.retranslate_segments()
+    assert ret_fail["ok"] is False
+    assert ret_fail["updated"] == 0
+    assert "401" in ret_fail["error"]
+    assert ctrl.get_history()["segments"][0]["zh"] == "旧译文一"
+
+    # All-edited retranslate returns ok=True, updated=0, skipped_edited=2
+    ctrl.edit_segment(1, zh="手动一")
+    ctrl.edit_segment(2, zh="手动二")
+    ret_ed = ctrl.retranslate_segments()
+    assert ret_ed["ok"] is True and ret_ed["updated"] == 0 and ret_ed["skipped_edited"] == 2
+
+    # star_segment toggle (starred=None) & _emit_segment_direct draft NOT appended to _segments
+    s_tog = ctrl.star_segment(1)
+    assert s_tog["segment"]["starred"] is True
+    s_tog2 = ctrl.star_segment(1)
+    assert s_tog2["segment"]["starred"] is False
+    before_len = len(ctrl._segments)
+    draft_direct = ctrl._emit_segment_direct(0, 500, "Draft only", "", False, 10)
+    assert draft_direct.translating is False
+    assert len(ctrl._segments) == before_len
+
+    # _on_meter_frame throttles rapid meter frames (< 85ms)
+    sub_q = broadcaster.subscribe()
+    ctrl._last_meter_emit = 0.0
+    m_frame = AudioMeterFrame(rms=0.2, peak=0.4, speaking=True, silent_seconds=0.0)
+    ctrl._on_meter_frame(m_frame)
+    ctrl._on_meter_frame(m_frame)
+    meter_evts = []
+    while not sub_q.empty():
+        ev = sub_q.get_nowait()
+        if ev and ev.get("type") == "meter":
+            meter_evts.append(ev)
+    assert len(meter_evts) == 1
+
+    # _shutdown_workers on saturated _asr_queue preserves _translate_queue & _refine_queue
+    ctrl._translate_queue.put_nowait("keep-tr")  # type: ignore[arg-type]
+    ctrl._refine_queue.put_nowait("keep-ref")  # type: ignore[arg-type]
+    while not ctrl._asr_queue.full():
+        ctrl._asr_queue.put_nowait(dummy_seg)
+    gate = threading.Event()
+    dummy_worker = threading.Thread(target=lambda: gate.wait(timeout=2.0), daemon=True)
+    dummy_worker.start()
+    ctrl._asr_thread = dummy_worker
+    gate.set()
+    ctrl._shutdown_workers(flush_vad=False)
+    assert ctrl._translate_queue.get_nowait() == "keep-tr"
+    assert ctrl._refine_queue.get_nowait() == "keep-ref"
+    ctrl.close()
+
+
+def test_asr_engine_bugfixes_cuda_runtime_fallback_prompt_and_hallucinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.asr_engine import (
+        _dir_size_mb,
+        _find_cached_model_snapshot,
+        _has_repetition_hallucination,
+        _query_nvidia_smi,
+        _shorten_gpu_name,
+        build_whisper_prompt,
+        is_model_cached,
+    )
+
+    # 1) Anchored URL hallucination filter preserves real sentences containing URLs
+    assert (
+        filter_whisper_hallucination(
+            "You can download the weights from https://huggingface.co/models today.",
+            rms=0.2,
+        )
+        == "You can download the weights from https://huggingface.co/models today."
+    )
+    assert filter_whisper_hallucination("Visit www.amara.org.", rms=0.2) == ""
+    assert filter_whisper_hallucination("https://amara.org/en", rms=0.2) == ""
+    assert filter_whisper_hallucination("", rms=0.2) == ""
+    assert filter_whisper_hallucination("a", rms=0.01) == ""
+    assert filter_whisper_hallucination("a", rms=0.1) == "a"
+
+    # 2) _has_repetition_hallucination exact boundaries
+    assert _has_repetition_hallucination("the the the") is False
+    assert _has_repetition_hallucination("the the the the") is True
+    assert _has_repetition_hallucination("hello world hello world") is False
+    assert _has_repetition_hallucination("hello world hello world hello world") is True
+
+    # 3) build_whisper_prompt comment/blank skip & exact glossary char budget
+    prompt = build_whisper_prompt(
+        "Prior trailing context here.",
+        glossary="# comment line\n\nalpha=甲\nbeta=乙\ngamma=丙\ndelta=丁",
+        max_glossary_chars=18,
+    )
+    assert prompt is not None
+    assert "alpha" in prompt and "beta" in prompt
+    assert "delta" not in prompt  # exceeded 18-char glossary budget!
+    assert "Prior trailing context here." in prompt
+
+    # 4) GPUInfo status strings, _shorten_gpu_name, decimal VRAM from nvidia-smi, cache helpers
+    assert _shorten_gpu_name("NVIDIA GeForce RTX 5060 Laptop GPU") == "RTX 5060"
+    assert "CPU int8" in GPUInfo(False, "", 0, False, 0).cuda_status_text
+    assert (
+        "缺少 cuBLAS" in GPUInfo(True, "NVIDIA GeForce RTX 4060", 1, False, 8192).cuda_status_text
+    )
+
+    fake_proc = type("P", (), {"returncode": 0, "stdout": "NVIDIA GeForce RTX 5060, 8151.5\n"})()
+    monkeypatch.setattr(asr_engine.subprocess, "run", lambda *a, **kw: fake_proc)
+    assert _query_nvidia_smi() == ("NVIDIA GeForce RTX 5060", 8151)
+
+    snap_dir = tmp_path / "cache" / "models--Systran--faster-whisper-tiny.en" / "snapshots" / "s1"
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "model.bin").write_bytes(b"X" * (2 * 1024 * 1024))
+    assert (
+        _find_cached_model_snapshot("tiny.en", cache_dir=tmp_path / "cache") == snap_dir.resolve()
+    )
+    assert is_model_cached("tiny.en", cache_dir=tmp_path / "cache") is True
+    assert _dir_size_mb(snap_dir) == 2.0
+
+    # 5) FasterWhisperASR: invalid model defaults, configure(), NaN & short audio guard,
+    #    runtime CUDA->CPU fallback unloads CUDA model & respects concurrent unload!
+    monkeypatch.setattr(
+        asr_engine,
+        "detect_gpu_info",
+        lambda force_refresh=False: GPUInfo(True, "NVIDIA GeForce RTX 5060", 1, True, 8151),
+    )
+
+    unloaded_calls: list[bool] = []
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class _InnerCT2:
+        def unload_model(self, to_cpu: bool = False) -> None:
+            unloaded_calls.append(to_cpu)
+
+    class _RuntimeFailCudaModel:
+        def __init__(self, device: str) -> None:
+            self.device = device
+            self.model = _InnerCT2()
+
+        def transcribe(
+            self, audio: np.ndarray, **kwargs: Any
+        ) -> tuple[list[_FakeWhisperSeg], dict]:
+            seen_kwargs.append({"device": self.device, **kwargs})
+            if audio.size <= 3200:
+                return [], {}
+            if self.device == "cuda":
+                raise RuntimeError("CUDA out of memory during decode")
+            return [
+                _FakeWhisperSeg("Recovered on CPU cleanly.", no_speech_prob=0.55, avg_logprob=-0.95)
+            ], {}
+
+    asr = FasterWhisperASR(
+        model_name="nonexistent-model",
+        device_mode="auto",
+        hf_mirror="auto",
+        cache_dir=tmp_path / "models",
+        model_factory=lambda ref, **kw: _RuntimeFailCudaModel(kw["device"]),
+    )
+    assert asr.model_name == "base.en"
+    asr.configure(device_mode="cuda", hf_mirror="on")
+    assert asr.device_mode == "cuda" and asr.hf_mirror == "on"
+
+    # Short audio & NaN audio return empty ASRResult without invoking model
+    r_short = asr.transcribe(np.ones(800, dtype=np.float32))
+    assert r_short.text == "" and r_short.elapsed_ms == 0
+    r_nan = asr.transcribe(np.full(4000, np.nan, dtype=np.float32))
+    assert r_nan.text == "" and r_nan.elapsed_ms == 0
+    assert asr.is_loaded is False
+
+    # First ensure_loaded succeeds on CUDA (warmup passes) -> label shows CUDA
+    assert asr.ensure_loaded() == "cuda"
+    assert "CUDA" in asr.active_device_label
+
+    # Real transcribe fails on CUDA -> unloads old CUDA model, falls back to CPU int8!
+    r_rec = asr.transcribe(_sine_wave(300.0, 1.0, amp=0.2))
+    assert r_rec.device == "cpu"
+    assert r_rec.text == "Recovered on CPU cleanly."
+    assert 0 <= r_rec.elapsed_ms < 5000
+    assert unloaded_calls == [False]
+    assert any(
+        k["device"] == "cuda" and k.get("beam_size") == 2
+        for k in seen_kwargs
+        if k.get("no_repeat_ngram_size")
+    )
+    assert any(
+        k["device"] == "cpu" and k.get("beam_size") == 1
+        for k in seen_kwargs
+        if k.get("no_repeat_ngram_size")
+    )
+
+    # Concurrent unload() during CUDA failure must NOT resurrect unloaded model!
+    asr.unload()
+    asr.configure(device_mode="cuda")
+    assert asr.ensure_loaded() == "cuda"
+    orig_model = asr._model
+
+    class _UnloadMidDecodeModel:
+        model = _InnerCT2()
+
+        def transcribe(
+            self, audio: np.ndarray, **kwargs: Any
+        ) -> tuple[list[_FakeWhisperSeg], dict]:
+            asr.unload()
+            raise RuntimeError("CUDA died after unload")
+
+    asr._model = _UnloadMidDecodeModel()
+    r_unloaded = asr.transcribe(_sine_wave(300.0, 1.0, amp=0.2))
+    assert r_unloaded.text == ""
+    assert asr.is_loaded is False
+    del orig_model

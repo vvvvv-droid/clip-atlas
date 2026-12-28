@@ -181,6 +181,7 @@
     activeTab: "live",
     theme: "light",
     running: false,
+    liveToggling: false,
     stage: "idle",
     overlayVisible: false,
     overlayLocked: false,
@@ -286,6 +287,7 @@
     selectedSubtitlePaths: [],
     lastLiveExport: null,
     lastAtlasBuild: null,
+    selectedRecentPath: "",
     previewTarget: null,
     sse: null,
     sseRetryTimer: null,
@@ -957,6 +959,7 @@
     dom.liveToggleLabel.textContent = state.running ? "停止翻译" : "开始实时翻译";
     if (dom.railFabBtn) {
       dom.railFabBtn.classList.toggle("is-recording", state.running);
+      dom.railFabBtn.setAttribute("aria-pressed", String(state.running));
       if (dom.railFabPlay) dom.railFabPlay.classList.toggle("hidden", state.running);
       if (dom.railFabStop) dom.railFabStop.classList.toggle("hidden", !state.running);
     }
@@ -1546,7 +1549,6 @@
     if (!preset) return;
     state.drawerTranslatorPreset = presetKey;
     state.drawerTranslatorMode = preset.translator_mode || preset.mode || "free";
-    dom.translatorSelect.value = state.drawerTranslatorMode;
     const baseVal = preset.api_base !== undefined ? preset.api_base : preset.api_base_url;
     const modelVal = preset.api_model !== undefined ? preset.api_model : preset.model;
     if (presetKey !== "custom") {
@@ -1637,6 +1639,7 @@
       ollama_base: ollamaBase,
       ollama_model: ollamaModel,
       translation_style: state.drawerTranslationStyle,
+      fallback_to_free: dom.setFallbackToFree ? Boolean(dom.setFallbackToFree.checked) : true,
       subtitle_punctuation:
         dom.setSubtitlePunctuation && !dom.setSubtitlePunctuation.checked ? "standard" : "clean",
       glossary: dom.setGlossary ? dom.setGlossary.value : "",
@@ -1835,7 +1838,6 @@
             return function () {
               const targetMode = serverObj.mode === "ollama" ? "ollama" : "openai";
               state.drawerTranslatorMode = targetMode;
-              dom.translatorSelect.value = targetMode;
               if (targetMode === "ollama") {
                 state.drawerTranslatorPreset = "ollama";
                 dom.setOllamaBase.value = serverObj.base_url || "http://127.0.0.1:11434";
@@ -2412,7 +2414,18 @@
           renderRuntimeCard();
         }
       } else if (payload.type === "settings") {
-        syncSettingsToUI(payload, false);
+        if (dom.settingsDrawer && dom.settingsDrawer.classList.contains("is-open")) {
+          Object.assign(state.settings, payload || {});
+          if (payload.theme) applyTheme(payload.theme, false);
+          if (typeof payload.overlay_locked === "boolean") updateOverlayLockUI(payload.overlay_locked);
+          if (payload.reading_pace !== undefined) renderQuickPaceUI(payload.reading_pace);
+          if (payload.translation_style && dom.styleSelect && STYLE_META[payload.translation_style]) {
+            dom.styleSelect.value = payload.translation_style;
+          }
+          renderPerfPill();
+        } else {
+          syncSettingsToUI(payload, false);
+        }
       } else if (payload.type === "clear") {
         clearSubtitleFeedUI();
       }
@@ -2436,35 +2449,39 @@
 
   // ---------- Live Actions ----------
   async function toggleLiveTranslation() {
-    if (state.running) {
-      dom.liveToggleBtn.disabled = true;
-      try {
-        await apiFetch("/api/live/stop", { method: "POST", body: {} });
-        updateLiveStatusUI(false, "idle", "已停止翻译");
-      } catch (err) {
-        showSnackbar("停止失败: " + err.message);
-      } finally {
-        dom.liveToggleBtn.disabled = false;
-      }
-      return;
-    }
-
+    if (state.liveToggling) return;
+    state.liveToggling = true;
     dom.liveToggleBtn.disabled = true;
+    if (dom.railFabBtn) dom.railFabBtn.disabled = true;
     try {
-      const deviceId = dom.deviceSelect.value || undefined;
-      const res = await apiFetch("/api/live/start", {
-        method: "POST",
-        body: {
-          device_id: deviceId,
-          source_mode: "loopback",
-        },
-      });
-      updateLiveStatusUI(res.running, res.stage, res.message, res);
-    } catch (err) {
-      updateLiveStatusUI(false, "error", err.message);
-      showSnackbar("无法启动实时翻译: " + err.message);
+      if (state.running) {
+        try {
+          await apiFetch("/api/live/stop", { method: "POST", body: {} });
+          updateLiveStatusUI(false, "idle", "已停止翻译");
+        } catch (err) {
+          showSnackbar("停止失败: " + err.message);
+        }
+        return;
+      }
+
+      try {
+        const deviceId = dom.deviceSelect.value || undefined;
+        const res = await apiFetch("/api/live/start", {
+          method: "POST",
+          body: {
+            device_id: deviceId,
+            source_mode: "loopback",
+          },
+        });
+        updateLiveStatusUI(res.running, res.stage, res.message, res);
+      } catch (err) {
+        updateLiveStatusUI(false, "error", err.message);
+        showSnackbar("无法启动实时翻译: " + err.message);
+      }
     } finally {
+      state.liveToggling = false;
       dom.liveToggleBtn.disabled = false;
+      if (dom.railFabBtn) dom.railFabBtn.disabled = false;
     }
   }
 
@@ -2506,15 +2523,35 @@
     }
 
     // Browser preview fallback
-    if (nextState) {
+    if (state.overlayPopup && state.overlayPopup.closed) {
+      state.overlayPopup = null;
+      state.overlayVisible = false;
+    }
+    const wantOpen = !state.overlayVisible;
+    if (wantOpen) {
       const w = Number(state.settings.overlay_width) || 900;
       const lines = Number(state.settings.overlay_lines) || 2;
       const h = lines >= 3 ? 284 : lines <= 1 ? 168 : 226;
       const left = Math.max(0, Math.round((window.screen.width - w) / 2));
       const top = Math.max(0, window.screen.height - h - 90);
       const features = "width=" + w + ",height=" + h + ",left=" + left + ",top=" + top + ",noopener=no";
-      state.overlayPopup = window.open("/overlay", "clipatlas_overlay", features);
+      const popup = window.open("/overlay", "clipatlas_overlay", features);
+      if (!popup || popup.closed) {
+        state.overlayPopup = null;
+        updateOverlayButtonUI(false);
+        showSnackbar("浏览器拦截了悬浮窗弹窗，请允许弹出窗口");
+        return;
+      }
+      state.overlayPopup = popup;
       updateOverlayButtonUI(true);
+      try {
+        popup.addEventListener("beforeunload", function () {
+          if (state.overlayPopup === popup) {
+            state.overlayPopup = null;
+            updateOverlayButtonUI(false);
+          }
+        });
+      } catch (_e) {}
     } else {
       if (state.overlayPopup && !state.overlayPopup.closed) {
         state.overlayPopup.close();
@@ -2556,6 +2593,7 @@
         body: {},
       });
       state.lastLiveExport = res;
+      state.selectedRecentPath = res.html_path || "";
       const starNote = res.starred_count ? " · " + String(res.starred_count) + " 条重点" : "";
       dom.liveExportText.textContent =
         "已生成交互目录书 · " + String(res.cues || 0) + " 条字幕 · " + String(res.chapters || 0) + " 个章节" + starNote;
@@ -2614,16 +2652,27 @@
   async function copyBilingualSubtitles() {
     if (state.segmentOrder.length === 0) return;
     const lines = [];
+    let copiedCount = 0;
     for (let i = 0; i < state.segmentOrder.length; i += 1) {
       const seg = state.segments.get(state.segmentOrder[i]);
-      if (!seg || !segmentMatchesFilters(seg)) continue;
+      if (!seg || seg.is_final === false || seg.is_draft_only === true || !segmentMatchesFilters(seg)) {
+        continue;
+      }
       const ts = "[" + formatTimeMs(seg.start_ms) + "]" + (seg.starred ? " ★" : "");
-      if (seg.zh) lines.push(ts + " " + seg.zh);
-      if (seg.en && seg.en !== seg.zh) lines.push("        " + seg.en);
+      let added = false;
+      if (seg.zh) {
+        lines.push(ts + " " + seg.zh);
+        added = true;
+      }
+      if (seg.en && seg.en !== seg.zh) {
+        lines.push((added ? "        " : ts + " ") + seg.en);
+        added = true;
+      }
+      if (added) copiedCount += 1;
     }
-    if (lines.length === 0) return;
+    if (copiedCount === 0) return;
     await copyPlainText(lines.join("\n"));
-    showSnackbar("已复制双语字幕 (" + state.segmentOrder.length + " 句)");
+    showSnackbar("已复制双语字幕 (" + copiedCount + " 句)");
   }
 
   async function clearLiveSession() {
@@ -2789,6 +2838,7 @@
       });
 
       state.lastAtlasBuild = res;
+      state.selectedRecentPath = res.html_path || "";
       dom.atlasResultTitle.textContent = res.title || "目录书生成完成";
       const kb = res.size_bytes ? Math.max(1, Math.round(res.size_bytes / 1024)) : 0;
       dom.atlasResultMeta.textContent =
@@ -2821,6 +2871,18 @@
     }
   }
 
+  function highlightSelectedRecentCard(htmlPath) {
+    state.selectedRecentPath = htmlPath || "";
+    if (!dom.atlasRecentList) return;
+    const cards = dom.atlasRecentList.querySelectorAll(".recent-item");
+    for (let i = 0; i < cards.length; i += 1) {
+      cards[i].classList.toggle(
+        "is-selected",
+        Boolean(state.selectedRecentPath) && cards[i].dataset.htmlPath === state.selectedRecentPath
+      );
+    }
+  }
+
   function renderRecentAtlases(items) {
     if (!dom.atlasRecentList) return;
     const oldCards = dom.atlasRecentList.querySelectorAll(".recent-item");
@@ -2828,10 +2890,16 @@
     if (dom.atlasRecentEmpty) {
       dom.atlasRecentEmpty.classList.toggle("hidden", items.length > 0);
     }
+    const activePath =
+      state.selectedRecentPath ||
+      (state.lastAtlasBuild && state.lastAtlasBuild.html_path) ||
+      (state.lastLiveExport && state.lastLiveExport.html_path) ||
+      "";
     items.forEach(function (item) {
       const card = document.createElement("div");
       card.className = "recent-item";
-      if (state.lastAtlasBuild && state.lastAtlasBuild.html_path === item.html_path) {
+      card.dataset.htmlPath = item.html_path || "";
+      if (activePath && item.html_path === activePath) {
         card.classList.add("is-selected");
       }
 
@@ -2848,7 +2916,7 @@
         String(item.cues || 0) + " 句 · " +
         String(item.chapters || 0) + " 章" +
         (kb ? " · " + kb + " KB" : "") +
-        (item.created_at ? " · " + item.created_at.slice(5, 16) : "");
+        (item.created_at ? " · " + String(item.created_at).slice(5, 16) : "");
       card.appendChild(metaEl);
 
       const actions = document.createElement("div");
@@ -2858,21 +2926,30 @@
       prevBtn.type = "button";
       prevBtn.className = "recent-chip-btn";
       prevBtn.textContent = "预览";
-      prevBtn.addEventListener("click", function () { openInAppPreview(item); });
+      prevBtn.addEventListener("click", function () {
+        highlightSelectedRecentCard(item.html_path);
+        openInAppPreview(item);
+      });
       actions.appendChild(prevBtn);
 
       const webBtn = document.createElement("button");
       webBtn.type = "button";
       webBtn.className = "recent-chip-btn";
       webBtn.textContent = "浏览器";
-      webBtn.addEventListener("click", function () { openResultInBrowser(item); });
+      webBtn.addEventListener("click", function () {
+        highlightSelectedRecentCard(item.html_path);
+        openResultInBrowser(item);
+      });
       actions.appendChild(webBtn);
 
       const dirBtn = document.createElement("button");
       dirBtn.type = "button";
       dirBtn.className = "recent-chip-btn";
       dirBtn.textContent = "文件夹";
-      dirBtn.addEventListener("click", function () { openResultFolder(item); });
+      dirBtn.addEventListener("click", function () {
+        highlightSelectedRecentCard(item.html_path);
+        openResultFolder(item);
+      });
       actions.appendChild(dirBtn);
 
       card.appendChild(actions);
@@ -2925,6 +3002,8 @@
   // ---------- Settings Drawer ----------
   function openSettingsDrawer() {
     hideSnackbar();
+    state.clearApiKeyPending = false;
+    syncSettingsToUI(state.settings, true);
     loadModels();
     loadRuntimeStatus();
     loadLocalMtStatus();
@@ -2935,8 +3014,10 @@
 
   function closeSettingsDrawer() {
     stopLocalMtPolling();
+    state.clearApiKeyPending = false;
     dom.drawerBackdrop.classList.remove("is-open");
     dom.settingsDrawer.classList.remove("is-open");
+    syncSettingsToUI(state.settings, true);
   }
 
   async function saveSettingsFromDrawer() {
@@ -2951,7 +3032,7 @@
     const payload = {
       asr_model: dom.setAsrModel.value,
       device_mode: dom.setDeviceMode.value,
-      translator_mode: dom.translatorSelect.value,
+      translator_mode: state.drawerTranslatorMode || dom.translatorSelect.value,
       translator_preset: state.drawerTranslatorPreset,
       api_base: dom.setApiBase.value.trim(),
       api_model: dom.setApiModel.value.trim(),

@@ -976,3 +976,816 @@ def test_v2_rest_endpoints_aliases_settings_and_batch_retranslate(tmp_path: Path
         assert by_id[1]["refined"] is True
     finally:
         srv.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 9. Phase-2 Regression & Mutant-Killer Suite (Translator + LocalMT)
+# ---------------------------------------------------------------------------
+
+
+def test_circuit_breaker_no_infinite_lockout_and_half_open_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import backend.translator as tr_mod
+
+    clock = [100.0]
+    monkeypatch.setattr(tr_mod.time, "monotonic", lambda: clock[0])
+
+    llm_hits = {"n": 0}
+    should_fail = {"v": True}
+
+    def _opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        if req.full_url.endswith("/chat/completions"):
+            llm_hits["n"] += 1
+            if should_fail["v"]:
+                raise RuntimeError("HTTP 503 upstream overloaded")
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": "恢复后的地道译文"}}]}
+            ).encode("utf-8")
+        return 200, json.dumps([[["免费兜底译文", "x"]], None, "en"]).encode("utf-8")
+
+    cfg = TranslatorConfig(
+        mode="openai",
+        api_base="https://api.example.com/v1",
+        api_key=SECRET_KEY,
+        api_model="deepseek-chat",
+        fallback_to_free=True,
+    )
+    tr = SubtitleTranslator(cfg, http_opener=_opener)
+    cb_key = tr._provider_cb_key("openai", cfg)
+
+    # 2 failures at t=100, t=101 trip the breaker until t=131.0
+    tr.translate("Line one fails.", bypass_cache=True)
+    clock[0] = 101.0
+    tr.translate("Line two trips breaker.", bypass_cache=True)
+    assert llm_hits["n"] == 2
+    assert tr._cb_state[cb_key] == (2, 131.0)
+
+    # Repeated translate() & refine_with_context() during cooldown MUST NOT extend until past 131.0!
+    for t_now in (110.0, 120.0, 129.0):
+        clock[0] = t_now
+        r_cd = tr.translate(f"During cooldown {t_now}.", bypass_cache=True)
+        assert r_cd.fallback_used is True
+        assert r_cd.zh == "免费兜底译文"
+        assert tr._cb_state[cb_key] == (2, 131.0)
+        assert tr.last_error  # fallback_used preserves primary error
+
+    clock[0] = 129.5
+    r_ref = tr.refine_with_context("During cooldown refine.", "已有初稿")
+    assert r_ref.refined is False and r_ref.error is not None
+    assert llm_hits["n"] == 2
+    assert tr._cb_state[cb_key] == (2, 131.0)
+
+    # Past 30s cooldown (t=131.5): breaker resets fails to 0 (NOT 1!) and probes again
+    clock[0] = 131.5
+    tr.translate("Single failure after cooldown.", bypass_cache=True)
+    assert llm_hits["n"] == 3
+    assert tr._cb_is_open(cb_key) is False
+    assert tr._cb_state[cb_key][0] == 1
+
+    # Second consecutive failure re-trips until t=162.0
+    clock[0] = 132.0
+    tr.translate("Second failure re-trips.", bypass_cache=True)
+    assert llm_hits["n"] == 4
+    assert tr._cb_is_open(cb_key) is True
+
+    # Past second cooldown: LLM succeeds -> full recovery and clears last_error
+    clock[0] = 165.0
+    should_fail["v"] = False
+    r_ok = tr.translate("Recovered cleanly.", bypass_cache=True)
+    assert llm_hits["n"] == 5
+    assert r_ok.provider == "openai" and r_ok.fallback_used is False
+    assert r_ok.zh == "恢复后的地道译文"
+    assert tr.last_error == ""
+    tr.close()
+
+
+def test_glossary_ordering_backslash_safety_nmt_protection_and_destiffen() -> None:
+    import backend.translator as tr_mod
+
+    # 1) "tokenizer" alias ("令牌器"/"标记器") repaired BEFORE "token" ("令牌"/"标记")!
+    pairs = parse_glossary(DEFAULT_TECH_GLOSSARY)
+    assert (
+        apply_glossary_postprocess(
+            "The token goes through the tokenizer.",
+            "令牌通过令牌器处理。",
+            pairs,
+            apply_nmt_aliases=True,
+        )
+        == "词元通过分词器处理。"
+    )
+    assert (
+        apply_glossary_postprocess(
+            "A token and tokenizer work together.",
+            "一个标记和标记器一起工作。",
+            pairs,
+            apply_nmt_aliases=True,
+        )
+        == "一个词元和分词器一起工作。"
+    )
+
+    # 2) Longest-first user glossary & backslash-safe replacement (zero re.error crash!)
+    assert (
+        apply_glossary_postprocess(
+            "Use token bucket for each token.",
+            "用 token bucket 控制 token。",
+            [("token", "词元"), ("token bucket", "令牌桶")],
+        )
+        == "用 令牌桶 控制 词元。"
+    )
+    assert (
+        apply_glossary_postprocess(
+            "Keep token path",
+            "保留 token 路径",
+            [("token", r"C:\1\g<0>")],
+        )
+        == r"保留 C:\1\g<0> 路径"
+    )
+    # Terms ending with 's' do not add spurious 'es' suffix; EN-gating skips absent terms
+    assert apply_glossary_postprocess("process", "process", [("process", "进程")]) == "进程"
+    assert (
+        apply_glossary_postprocess("processes", "processes", [("process", "进程")]) == "processes"
+    )
+    assert apply_glossary_postprocess("unrelated sentence", "token", [("token", "词元")]) == "token"
+    assert apply_glossary_postprocess("", "保留原译文", [("token", "词元")]) == "保留原译文"
+
+    # AI vs "Artificial Intelligence" gating
+    assert (
+        apply_glossary_postprocess(
+            "Artificial intelligence changes everything.",
+            "人工智能改变一切。",
+            [],
+            apply_nmt_aliases=True,
+        )
+        == "人工智能改变一切。"
+    )
+    assert (
+        apply_glossary_postprocess(
+            "AI changes everything.",
+            "人工智能改变一切。",
+            [],
+            apply_nmt_aliases=True,
+        )
+        == "AI改变一切。"
+    )
+
+    # format_glossary_text & parse_glossary dict/tuple variants
+    assert (
+        tr_mod.format_glossary_text([("token", "词元"), ("GPU", "显卡")]) == "token=词元\nGPU=显卡"
+    )
+    parsed_multi = parse_glossary(
+        [{"src": "kv", "dst": "键值"}, {"source": "llm", "target": "大模型"}, ("api", "接口")]
+    )
+    assert parsed_multi == [("kv", "键值"), ("llm", "大模型"), ("api", "接口")]
+
+    # _protect_terms_for_nmt longest-first + _restore_protected_terms space & backslash tolerant
+    protected, restores = tr_mod._protect_terms_for_nmt(
+        "PyTorch Lightning gradient flows through layers on consumer GPU VRAM",
+        [
+            ("PyTorch", "PyTorch"),
+            ("PyTorch Lightning", "PyTorch Lightning"),
+            ("UnusedTerm", "UnusedTerm"),
+        ],
+        "colloquial",
+    )
+    assert "PyTorch Lightning" not in protected
+    assert any(dst == "PyTorch Lightning" for _, dst in restores)
+    assert not any(dst == "UnusedTerm" for _, dst in restores)
+    spaced_zh = protected.replace("ZXQTERM0ZXQ", "ZXQTERM 0 ZXQ")
+    restored = tr_mod._restore_protected_terms(spaced_zh, restores)
+    assert (
+        "PyTorch Lightning" in restored
+        and "显存" in restored
+        and "梯度" in restored
+        and "消费级显卡" in restored
+    )
+    assert (
+        tr_mod._restore_protected_terms("路径 ZXQTERM 0 ZXQ", [("ZXQTERM0ZXQ", r"C:\1")])
+        == r"路径 C:\1"
+    )
+
+    # _destiffen_zh_subtitle style & movie-script context gating
+    assert (
+        tr_mod._destiffen_zh_subtitle(
+            "A movie script about an AI assistant", "您的该脚本已被撕断", "colloquial"
+        )
+        == "你的这份剧本被撕掉了"
+    )
+    assert (
+        tr_mod._destiffen_zh_subtitle("A Python build script", "您的该脚本运行正常", "academic")
+        == "您的这个脚本运行正常"
+    )
+    assert tr_mod._destiffen_zh_subtitle("hello", "pure ascii", "colloquial") == "pure ascii"
+
+
+def test_sanitizer_validator_typography_guards_and_think_models() -> None:
+    import backend.translator as tr_mod
+
+    # Unopened </think>, <thought>, single-line & non-CJK fences, empty quotes, non-str
+    assert (
+        tr_mod._sanitize_llm_output("先分析语境再意译\n</think>\n说白了这事儿稳了")
+        == "说白了这事儿稳了"
+    )
+    assert (
+        tr_mod._sanitize_llm_output("<thought>internal reasoning</thought>最终译文") == "最终译文"
+    )
+    assert tr_mod._sanitize_llm_output("```说白了这事儿稳了```") == "说白了这事儿稳了"
+    assert tr_mod._sanitize_llm_output("```text\nPyTorch GPU\n```") == "PyTorch GPU"
+    assert tr_mod._sanitize_llm_output("```zh\n单行不闭合译文```") == "单行不闭合译文"
+    assert tr_mod._sanitize_llm_output('""') == ""
+    assert tr_mod._sanitize_llm_output("「」") == ""
+    assert tr_mod._sanitize_llm_output("") == ""
+    assert tr_mod._sanitize_llm_output(None) == ""  # type: ignore[arg-type]
+
+    # Direct _validate_translation tests (empty, leak tags, exact length boundary)
+    assert tr_mod._validate_translation("Hello world", "") == (False, "empty")
+    for leaked in (
+        "译文</draft_zh>",
+        "<next_hint>Next line</next_hint>译文",
+        "<think>漏出的思考",
+        "思考</think>译文",
+    ):
+        ok, reason = tr_mod._validate_translation("Hello world", leaked)
+        assert ok is False and reason.startswith("prompt_leak:")
+
+    # Length boundary: en=20 chars -> max_len=48, len(en)+40=60; 60 distinct CJK ok, 61 explodes
+    en20 = "a" * 20
+    zh60 = "".join(chr(0x4E00 + i) for i in range(60))
+    zh61 = "".join(chr(0x4E00 + i) for i in range(61))
+    assert tr_mod._validate_translation(en20, zh60) == (True, "")
+    assert tr_mod._validate_translation(en20, zh61) == (False, "length_explosion")
+
+    # Punctuation collapse & fast guards
+    assert normalize_zh_subtitle("测试,.", punctuation="standard") == "测试。"
+    assert normalize_zh_subtitle("", punctuation="standard") == ""
+    assert normalize_zh_subtitle("太棒了!!", punctuation="standard") == "太棒了！"
+    assert normalize_zh_subtitle("太棒了！！", punctuation="standard") == "太棒了！"
+    assert normalize_zh_subtitle("模型，，测试", punctuation="standard") == "模型，测试"
+
+    assert is_already_chinese("We talk about 词元 and 词嵌入 today.") is False
+    assert is_localhost_url("") is False
+    assert is_non_translatable_passthrough("") is False
+    assert clean_asr_english("这句已经是纯中文了。") == "这句已经是纯中文了。"
+    assert clean_asr_english("1080p 60fps") == "1080p 60fps"
+    assert TranslatorConfig().asr_filler_cleanup is True
+    assert tr_mod.get_preset_by_id("deepseek")["needs_key"] is True  # type: ignore[index]
+    assert tr_mod.get_preset_by_id("openai")["needs_key"] is True  # type: ignore[index]
+    assert tr_mod.get_preset_by_id("free")["needs_key"] is False  # type: ignore[index]
+
+    # _is_thinking_model positive & negative assertions
+    assert tr_mod._is_thinking_model("qwen3:4b") is True
+    assert tr_mod._is_thinking_model("deepseek-r1:7b") is True
+    assert tr_mod._is_thinking_model("qwq-32b") is True
+    assert tr_mod._is_thinking_model("gpt-4o-mini") is False
+    assert tr_mod._is_thinking_model("deepseek-chat") is False
+
+    # _validate_http_url & payload parsers
+    with pytest.raises(ValueError):
+        tr_mod._validate_http_url("ftp://example.com/v1")
+    with pytest.raises(ValueError):
+        tr_mod._validate_http_url("https://")
+    with pytest.raises(ValueError):
+        tr_mod._parse_google_gtx_payload(b"{}")
+    with pytest.raises(ValueError):
+        tr_mod._parse_mymemory_payload(b"[]")
+    with pytest.raises(ValueError):
+        tr_mod._parse_mymemory_payload(b"{}")
+    with pytest.raises(ValueError):
+        tr_mod._parse_mymemory_payload(
+            json.dumps({"responseData": {"translatedText": "MYMEMORY WARNING: QUOTA"}}).encode()
+        )
+
+
+def test_keepalive_pool_reuse_stale_retry_and_no_double_timeout() -> None:
+    import backend.translator as tr_mod
+
+    req_counter = {"n": 0}
+
+    class _PoolHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            req_counter["n"] += 1
+            if self.path == "/slow":
+                time.sleep(0.45)
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+                return
+            if self.path == "/close":
+                body = b"closed"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body = b"alive"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(body)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _PoolHandler)
+    port = int(httpd.server_address[1])
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    pool = tr_mod._KeepAlivePool()
+    try:
+        # 1) Keep-Alive stores connection, then reuses it
+        st1, d1 = pool.request(urllib.request.Request(f"http://127.0.0.1:{port}/ok"), timeout=2.0)
+        assert st1 == 200 and d1 == b"alive"
+        assert ("http", "127.0.0.1", port) in pool._conns
+        st2, d2 = pool.request(urllib.request.Request(f"http://127.0.0.1:{port}/ok"), timeout=2.0)
+        assert st2 == 200 and d2 == b"alive"
+
+        # 2) Connection: close does NOT keep socket in pool
+        st3, d3 = pool.request(
+            urllib.request.Request(f"http://127.0.0.1:{port}/close"), timeout=2.0
+        )
+        assert st3 == 200 and d3 == b"closed"
+        assert ("http", "127.0.0.1", port) not in pool._conns
+
+        # 3) Fresh connection timeout MUST fail once (~0.15s), NEVER double-hang (~0.30s+)!
+        before_slow = req_counter["n"]
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            pool.request(urllib.request.Request(f"http://127.0.0.1:{port}/slow"), timeout=0.15)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.35
+        assert req_counter["n"] - before_slow == 1
+    finally:
+        pool.close_all()
+        httpd.shutdown()
+        httpd.server_close()
+        t.join(timeout=2.0)
+
+
+def test_translator_cache_isolation_thinking_flags_and_refine_paths() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def _opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        if "translate.googleapis.com" in req.full_url:
+            return 200, json.dumps([[["使用令牌器处理令牌。", "x"]], None, "en"]).encode("utf-8")
+        body = json.loads((req.data or b"{}").decode("utf-8"))
+        calls.append((req.full_url, body))
+        if "dashscope" in req.full_url:
+            return 200, json.dumps({"choices": [{"message": {"content": "阿里云译文"}}]}).encode()
+        if "siliconflow" in req.full_url:
+            return 200, json.dumps({"choices": [{"message": {"content": "硅基译文"}}]}).encode()
+        if "127.0.0.1:18181" in req.full_url:
+            return 200, json.dumps({"choices": [{"message": {"content": "本地千问译文"}}]}).encode()
+        if "bad-choices" in req.full_url:
+            return 200, json.dumps({"choices": []}).encode()
+        if req.full_url.endswith("/api/chat"):
+            if "bad-ollama" in req.full_url:
+                return 200, json.dumps({"message": {"content": 12345}}).encode()
+            return 200, json.dumps({"message": {"content": "您的模型正在运行"}}).encode()
+        return 200, json.dumps({"choices": [{"message": {"content": "您的模型正在运行"}}]}).encode()
+
+    # 1) Free mode end-to-end runs NMT alias repair (is_free_nmt=True)
+    tr_free = SubtitleTranslator(
+        TranslatorConfig(mode="free", glossary=DEFAULT_TECH_GLOSSARY), http_opener=_opener
+    )
+    rf1 = tr_free.translate("The token uses the tokenizer.")
+    assert rf1.zh == "使用分词器处理词元" and rf1.cached is False
+    rf2 = tr_free.translate("The token uses the tokenizer.")
+    assert rf2.zh == rf1.zh and rf2.cached is True
+    assert tr_free.translate("").cached is True
+    assert tr_free.translate("um, uh, like, yeah...").cached is True
+    tr_free.close()
+
+    # 2) Multi-endpoint cache isolation + Qwen3 thinking flags + LLM preserves "您" (is_free_nmt=False)
+    tr = SubtitleTranslator(
+        TranslatorConfig(
+            mode="openai",
+            api_base="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            api_key=SECRET_KEY,
+            api_model="qwen3-8b",
+            fallback_to_free=False,
+        ),
+        http_opener=_opener,
+    )
+    long_cue = "Hello thinking model running smoothly across multiple cloud endpoints today."
+    r_ds = tr.translate(long_cue)
+    assert r_ds.zh == "阿里云译文" and r_ds.cached is False
+    assert calls[-1][1].get("enable_thinking") is False
+    # Exact cache hit on same endpoint (>7 words -> context-independent key)
+    r_ds2 = tr.translate(long_cue)
+    assert r_ds2.cached is True and r_ds2.zh == "阿里云译文"
+    assert len(tr._context) == 2  # recorded on both final hit & miss
+
+    # Switch to SiliconFlow with SAME model & text -> MUST NOT hit DashScope cache!
+    tr.update_config(
+        TranslatorConfig(
+            mode="openai",
+            api_base="https://api.siliconflow.cn/v1",
+            api_key=SECRET_KEY,
+            api_model="qwen3-8b",
+            fallback_to_free=False,
+        )
+    )
+    r_sf = tr.translate(long_cue)
+    assert r_sf.cached is False and r_sf.zh == "硅基译文"
+    assert calls[-1][1].get("enable_thinking") is False
+
+    # Localhost thinking model uses chat_template_kwargs.enable_thinking=False
+    r_loc = tr.translate(
+        long_cue,
+        config_override=TranslatorConfig(
+            mode="openai",
+            api_base="http://127.0.0.1:18181/v1",
+            api_model="qwen3-4b",
+            fallback_to_free=False,
+        ),
+    )
+    assert r_loc.zh == "本地千问译文"
+    assert calls[-1][1].get("chat_template_kwargs") == {"enable_thinking": False}
+
+    # Missing choices / invalid Ollama content / fallback_to_free=False returns error Result
+    r_bad_oai = tr.translate(
+        "Bad choices check.",
+        config_override=TranslatorConfig(
+            mode="openai",
+            api_base="https://bad-choices.example/v1",
+            api_key=SECRET_KEY,
+            api_model="deepseek-chat",
+            fallback_to_free=False,
+        ),
+        bypass_cache=True,
+    )
+    assert r_bad_oai.zh == "" and r_bad_oai.error is not None
+    assert 0 <= r_bad_oai.elapsed_ms < 5000
+
+    r_bad_ol = tr.translate(
+        "Bad ollama check.",
+        config_override=TranslatorConfig(
+            mode="ollama",
+            ollama_base="http://bad-ollama.local:11434",
+            ollama_model="qwen2.5:7b",
+            fallback_to_free=False,
+        ),
+        bypass_cache=True,
+    )
+    assert r_bad_ol.zh == "" and r_bad_ol.error is not None
+    assert (
+        tr._provider_cb_key(
+            "ollama",
+            TranslatorConfig(ollama_base="http://127.0.0.1:11434/", ollama_model="qwen3:4b"),
+        )
+        == "ollama:http://127.0.0.1:11434:qwen3:4b"
+    )
+
+    # LLM output is NOT run through _destiffen_zh_subtitle ("您" preserved in colloquial LLM output!)
+    r_llm = tr.translate(
+        "Your model is running cleanly.",
+        config_override=TranslatorConfig(
+            mode="openai",
+            api_base="https://plain.example/v1",
+            api_key=SECRET_KEY,
+            api_model="deepseek-chat",
+            style="colloquial",
+            glossary="",
+        ),
+        bypass_cache=True,
+    )
+    assert r_llm.zh == "您的模型正在运行"
+    assert "专业术语对照表" not in calls[-1][1]["messages"][0]["content"]
+
+    # refine_with_context: already-Chinese, empty, free mode, adversarial failure -> free fallback
+    r_zh_pass = tr.refine_with_context("这句本来就是中文。")
+    assert r_zh_pass.zh == "这句本来就是中文。" and r_zh_pass.refined is True
+    assert tr.refine_with_context("", "keep").cached is True
+    r_ref_free = tr.refine_with_context(
+        "The token uses the tokenizer.",
+        "旧译文",
+        config_override=TranslatorConfig(mode="free", glossary=DEFAULT_TECH_GLOSSARY),
+    )
+    assert r_ref_free.zh == "使用分词器处理词元" and r_ref_free.refined is True
+
+    # Adversarial LLM output in refine_with_context with blank draft -> triggers free_fallback!
+    def _bad_refine_opener(req: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        if req.full_url.endswith("/chat/completions"):
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": "<context>leak</context>"}}]}
+            ).encode()
+        return 200, json.dumps([[["润色兜底译文", "x"]], None, "en"]).encode("utf-8")
+
+    tr_ref = SubtitleTranslator(
+        TranslatorConfig(
+            mode="openai",
+            api_base="https://api.example.com/v1",
+            api_key=SECRET_KEY,
+            api_model="deepseek-chat",
+            fallback_to_free=True,
+        ),
+        http_opener=_bad_refine_opener,
+    )
+    r_fb = tr_ref.refine_with_context("Validate refinement fallback.", "")
+    assert r_fb.zh == "润色兜底译文" and r_fb.fallback_used is True and r_fb.refined is False
+    assert 0 <= r_fb.elapsed_ms < 5000
+    tr_ref.close()
+    tr.close()
+
+
+def test_local_mt_bugfixes_streaming_stop_symlink_and_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import stat
+
+    import backend.local_mt as lmt_mod
+
+    # 1) Low-level guards: _exceeds_content_length, _read_capped_bytes, _is_safe_zip_member, _pick_recommended_model
+    assert lmt_mod._exceeds_content_length(None, 100) is False
+    assert lmt_mod._exceeds_content_length({"Content-Length": "abc"}, 100) is False
+    assert lmt_mod._exceeds_content_length({"Content-Length": "0000"}, 100) is False
+    assert lmt_mod._exceeds_content_length({"Content-Length": "100"}, 100) is False
+    assert lmt_mod._exceeds_content_length({"Content-Length": "101"}, 100) is True
+    assert lmt_mod._is_safe_zip_member("/etc/passwd") is False
+    assert lmt_mod._is_safe_zip_member("C:/evil.dll") is False
+    assert lmt_mod._is_safe_zip_member("../evil.dll") is False
+    assert lmt_mod._is_safe_zip_member("bin/llama-server.exe") is True
+    assert lmt_mod._pick_recommended_model([], "fallback-id") == "fallback-id"
+    assert lmt_mod._pick_recommended_model(["other", "qwen3:4b"]) == "qwen3:4b"
+
+    class _FakeResp:
+        def __init__(
+            self,
+            data: bytes,
+            headers: dict[str, str] | None = None,
+            url: str = "https://93.184.216.34/f",
+        ) -> None:
+            self._buf = io.BytesIO(data)
+            self.headers = headers or {}
+            self._url = url
+            self.closed = False
+
+        def read(self, amt: int = -1) -> bytes:
+            return self._buf.read(amt)
+
+        def geturl(self) -> str:
+            return self._url
+
+        def close(self) -> None:
+            self.closed = True
+            self._buf.close()
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            self.close()
+
+    assert (
+        lmt_mod._read_capped_bytes(_FakeResp(b"abcd", {"Content-Length": "4"}), 4, "t") == b"abcd"
+    )
+    with pytest.raises(ValueError, match="Content-Length"):
+        lmt_mod._read_capped_bytes(_FakeResp(b"abcd", {"Content-Length": "5"}), 4, "t")
+    with pytest.raises(ValueError, match="byte cap"):
+        lmt_mod._read_capped_bytes(_FakeResp(b"abcde"), 4, "t")
+
+    # 2) Symlink entries rejected in _extract_server_zip
+    broadcaster = SSEBroadcaster()
+    sub_q = broadcaster.subscribe()
+    mgr = LocalMTManager(
+        data_dir=tmp_path / "mt", broadcaster=broadcaster, port=18998, idle_unload_s=0
+    )
+    sym_zip = tmp_path / "symlink_server.zip"
+    with zipfile.ZipFile(sym_zip, "w") as zf:
+        zi = zipfile.ZipInfo("bin/llama-server.exe")
+        zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(zi, b"/etc/passwd")
+    with pytest.raises(RuntimeError, match="符号链接"):
+        mgr._extract_server_zip(sym_zip)
+
+    # 3) Explicit nonexistent local_server_zip / local_model_path raises FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        mgr.start_install(local_server_zip=str(tmp_path / "missing.zip"), sync=True)
+    with pytest.raises(FileNotFoundError):
+        mgr.start_install(local_model_path=str(tmp_path / "missing.gguf"), sync=True)
+
+    # 4) stop() while _downloading=True MUST NOT clobber active download stage/progress!
+    with mgr._lock:
+        mgr._downloading = True
+        mgr._stage = "downloading"
+        mgr._progress = 0.55
+    while not sub_q.empty():
+        sub_q.get_nowait()
+    mgr.stop()
+    st_dl = mgr.get_status()
+    assert st_dl["downloading"] is True
+    assert st_dl["stage"] == "downloading"
+    assert st_dl["progress"] == 0.55
+    assert sub_q.empty()  # did NOT publish bogus stopped/idle event!
+    with mgr._lock:
+        mgr._downloading = False
+        mgr._stage = "idle"
+        mgr._progress = 0.0
+
+    # 5) Dead proc observed in is_running() cleans up _job_handle & cancels _idle_timer!
+    closed_jobs: list[int] = []
+    monkeypatch.setattr(
+        lmt_mod, "_close_job_handle", lambda h: closed_jobs.append(h) if h else None
+    )
+
+    class _DeadProc:
+        returncode = 1
+
+        def poll(self) -> int:
+            return 1
+
+    fake_timer = threading.Timer(60.0, lambda: None)
+    fake_timer.daemon = True
+    fake_timer.start()
+    with mgr._lock:
+        mgr._proc = _DeadProc()  # type: ignore[assignment]
+        mgr._job_handle = 12345
+        mgr._idle_timer = fake_timer
+    assert mgr.is_running() is False
+    assert mgr._proc is None
+    assert mgr._job_handle is None
+    assert mgr._idle_timer is None
+    assert closed_jobs == [12345]
+
+    # 6) _open_url closes leaked response when final_url fails https/SSRF validation
+    from clip_atlas.errors import InputError
+
+    bad_redirect_resp = _FakeResp(b"evil", url="http://127.0.0.1/evil.bin")
+    fake_opener_obj = type("O", (), {"open": lambda self, req, timeout=30.0: bad_redirect_resp})()
+    monkeypatch.setattr(lmt_mod.urllib.request, "build_opener", lambda *a, **kw: fake_opener_obj)
+    with pytest.raises(InputError):
+        mgr._open_url("https://93.184.216.34/start.bin")
+    assert bad_redirect_resp.closed is True
+
+    # 7) Streamed local_server_zip + local_model_path sync install + idempotent already-running check
+    good_zip = tmp_path / "good_server.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("llama-server.exe", b"MZ-exe")
+        zf.writestr("ggml.dll", b"MZ-dll")
+    good_model = tmp_path / "good_model.gguf"
+    good_model.write_bytes(b"GGUF" + b"\x00" * 2048)
+
+    class _FakeLiveProc:
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.returncode = 0
+            return 0
+
+    launched = {"n": 0}
+
+    def _fake_launch() -> None:
+        launched["n"] += 1
+        with mgr._lock:
+            mgr._proc = _FakeLiveProc()  # type: ignore[assignment]
+        mgr._publish_progress(stage="running", progress=1.0, message="ok")
+
+    monkeypatch.setattr(mgr, "_launch_server", _fake_launch)
+    res_inst = mgr.start_install(
+        local_server_zip=str(good_zip),
+        local_model_path=str(good_model),
+        sync=True,
+    )
+    assert res_inst["ok"] is True and res_inst["started"] is True
+    assert launched["n"] == 1
+    assert mgr.is_installed() is True
+    assert mgr.is_running() is True
+    assert not mgr.model_path.with_suffix(".gguf.tmp").exists()
+    # Already-running start_install returns started=False without re-launching
+    res_again = mgr.start_install(sync=True)
+    assert res_again["ok"] is True and res_again["started"] is False
+    # Idle unload timer arming & touch_activity
+    mgr.set_idle_unload_s(60)
+    assert mgr._idle_timer is not None
+    mgr.touch_activity()
+    assert mgr._idle_timer is not None
+    mgr.stop()
+    assert mgr.is_running() is False
+    assert mgr.get_status()["stage"] == "stopped"
+
+    # Real _launch_server uninstalled error + Vulkan -> CPU fallback + both-fail error
+    mgr_uninst = LocalMTManager(data_dir=tmp_path / "mt_uninst", port=18997)
+    with pytest.raises(RuntimeError, match="尚未安装"):
+        mgr_uninst._launch_server()
+
+    mgr_fb = LocalMTManager(data_dir=tmp_path / "mt_fb", port=18996)
+    mgr_fb.server_dir.mkdir(parents=True, exist_ok=True)
+    mgr_fb.models_dir.mkdir(parents=True, exist_ok=True)
+    mgr_fb.server_exe.write_bytes(b"MZ")
+    mgr_fb.model_path.write_bytes(b"G" * 2048)
+    mgr_fb._gpu_backend = "vulkan"
+    spawn_layers: list[int] = []
+
+    def _fake_spawn(*, gpu_layers: int) -> tuple[bool, str]:
+        spawn_layers.append(gpu_layers)
+        return (False, "vk fail") if gpu_layers == -1 else (True, "")
+
+    monkeypatch.setattr(mgr_fb, "_spawn_and_wait", _fake_spawn)
+    mgr_fb._launch_server()
+    assert spawn_layers == [-1, 0]
+    assert mgr_fb._gpu_backend == "cpu"
+    mgr_fb.stop()
+
+    monkeypatch.setattr(mgr_fb, "_spawn_and_wait", lambda *, gpu_layers: (False, "cpu fail"))
+    with pytest.raises(RuntimeError, match="cpu fail"):
+        mgr_fb._launch_server()
+
+    # 8) _resolve_llama_server_url parses GitHub releases JSON & _download_file rejects empty & reports progress
+    monkeypatch.setattr(lmt_mod, "LLAMA_CPP_RELEASES_API", "https://93.184.216.34/releases")
+    releases_json = json.dumps(
+        [
+            {
+                "assets": [
+                    {"name": "README.txt", "browser_download_url": "https://93.184.216.34/r.txt"},
+                    {
+                        "name": "llama-win-cpu-x64.zip",
+                        "browser_download_url": "https://93.184.216.34/cpu.zip",
+                    },
+                    {
+                        "name": "llama-win-vulkan-x64.zip",
+                        "browser_download_url": "https://93.184.216.34/vk.zip",
+                    },
+                ]
+            }
+        ]
+    ).encode("utf-8")
+    mgr_dl = LocalMTManager(
+        data_dir=tmp_path / "mt_dl",
+        url_opener=lambda req, t: _FakeResp(
+            releases_json, {"Content-Length": str(len(releases_json))}
+        ),
+    )
+    mgr_dl._gpu_backend = "vulkan"
+    assert mgr_dl._resolve_llama_server_url() == "https://93.184.216.34/vk.zip"
+    mgr_dl._gpu_backend = "cpu"
+    assert mgr_dl._resolve_llama_server_url() == "https://93.184.216.34/cpu.zip"
+
+    # Empty download raises RuntimeError
+    mgr_empty = LocalMTManager(
+        data_dir=tmp_path / "mt_empty", url_opener=lambda req, t: _FakeResp(b"")
+    )
+    with pytest.raises(RuntimeError, match="为空"):
+        mgr_empty._download_file(
+            "https://93.184.216.34/a.bin",
+            tmp_path / "mt_empty" / "a.bin",
+            pct_start=0.0,
+            pct_end=1.0,
+            label="Empty",
+        )
+
+    # Valid download with Content-Length publishes progress and writes atomically
+    payload_bytes = b"Z" * 1024
+    mgr_ok = LocalMTManager(
+        data_dir=tmp_path / "mt_ok",
+        broadcaster=broadcaster,
+        url_opener=lambda req, t: _FakeResp(
+            payload_bytes, {"Content-Length": str(len(payload_bytes))}
+        ),
+    )
+    out_file = tmp_path / "mt_ok" / "model.bin"
+    mgr_ok._download_file(
+        "https://93.184.216.34/model.bin",
+        out_file,
+        pct_start=0.2,
+        pct_end=0.9,
+        label="Model",
+        max_bytes=2048,
+    )
+    assert out_file.read_bytes() == payload_bytes
+
+    # 9) Mirror order in _install_worker ("on" tries hf-mirror first; "off" only direct)
+    monkeypatch.setattr(lmt_mod, "HF_DIRECT_MODEL_URL", "https://93.184.216.34/direct.gguf")
+    monkeypatch.setattr(lmt_mod, "HF_MIRROR_MODEL_URL", "https://93.184.216.34/hf-mirror.gguf")
+    seen_urls: list[str] = []
+
+    def _fail_opener(req: urllib.request.Request, t: float) -> Any:
+        seen_urls.append(req.full_url)
+        raise OSError("network down")
+
+    mgr_mir = LocalMTManager(data_dir=tmp_path / "mt_mir", url_opener=_fail_opener)
+    mgr_mir.server_dir.mkdir(parents=True, exist_ok=True)
+    mgr_mir.server_exe.write_bytes(b"exe")
+    mgr_mir._install_worker(hf_mirror="on")
+    assert seen_urls == [lmt_mod.HF_MIRROR_MODEL_URL, lmt_mod.HF_DIRECT_MODEL_URL]
+    assert mgr_mir.get_status()["stage"] == "error"
+
+    seen_urls.clear()
+    mgr_mir._install_worker(hf_mirror="off")
+    assert seen_urls == [lmt_mod.HF_DIRECT_MODEL_URL]

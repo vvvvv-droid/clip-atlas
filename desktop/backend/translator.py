@@ -323,8 +323,11 @@ _FILLER_VOCAB: frozenset[str] = frozenset(
 _ACK_FILLERS: frozenset[str] = frozenset({"yeah", "yes", "yep", "right", "ok", "okay"})
 
 # Anti-hallucination & LLM output sanitization
-_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
-_THINK_UNCLOSED_RE = re.compile(r"<think>.*$", re.IGNORECASE | re.DOTALL)
+_THINK_BLOCK_RE = re.compile(
+    r"<(?:think|thought)>.*?</(?:think|thought)>", re.IGNORECASE | re.DOTALL
+)
+_THINK_UNOPENED_RE = re.compile(r"^.*?</(?:think|thought)>", re.IGNORECASE | re.DOTALL)
+_THINK_UNCLOSED_RE = re.compile(r"<(?:think|thought)>.*$", re.IGNORECASE | re.DOTALL)
 _PREAMBLE_RE = re.compile(
     r"^(?:好的[，,。!！]?\s*)?"
     r"(?:以下(?:是|为)[^:：\n]{0,20}[:：]\s*|"
@@ -345,6 +348,13 @@ _PROMPT_LEAK_MARKERS: tuple[str, ...] = (
     "<glossary>",
     "</glossary>",
     "<draft_zh>",
+    "</draft_zh>",
+    "<next_hint>",
+    "</next_hint>",
+    "<think>",
+    "</think>",
+    "<thought>",
+    "</thought>",
     "参考上面的信息",
     "把下面的文本翻译成简体中文",
     "作为AI",
@@ -500,7 +510,7 @@ def normalize_zh_subtitle(text: str, *, punctuation: str = "standard") -> str:
             return "？"
         if "！" in raw or "!" in raw:
             return "！"
-        if "。" in raw:
+        if "。" in raw or "." in raw:
             return "。"
         if match.group(1):
             return match.group(1)
@@ -602,6 +612,7 @@ class _KeepAlivePool:
             conn: http.client.HTTPConnection | None = None
             with self._lock:
                 conn = self._conns.pop(key, None)
+            reused_conn = conn is not None
             if conn is None:
                 if scheme == "https":
                     conn = http.client.HTTPSConnection(
@@ -622,7 +633,7 @@ class _KeepAlivePool:
                 data = resp.read()
                 status = int(resp.status)
                 conn_hdr = (resp.getheader("Connection") or "").lower()
-                if conn_hdr == "close":
+                if "close" in conn_hdr:
                     conn.close()
                 else:
                     with self._lock:
@@ -635,8 +646,7 @@ class _KeepAlivePool:
                         self._conns[key] = conn
                 return status, data
             except (
-                http.client.RemoteDisconnected,
-                http.client.BadStatusLine,
+                http.client.HTTPException,
                 ConnectionResetError,
                 BrokenPipeError,
                 OSError,
@@ -646,7 +656,7 @@ class _KeepAlivePool:
                     conn.close()
                 except Exception:
                     pass
-                if attempt == 0:
+                if attempt == 0 and reused_conn and not isinstance(exc, TimeoutError):
                     continue
                 raise
         assert last_exc is not None
@@ -746,18 +756,20 @@ def apply_glossary_postprocess(
     updated = zh
     glossary_map = {src.lower(): dst for src, dst in glossary}
 
-    # 1) Replace untranslated English glossary terms (including simple plural forms) in ZH.
-    for src, dst in glossary:
+    # 1) Replace untranslated English glossary terms (longest-first so phrases like
+    #    "token bucket" match before "token"; lambda replacement avoids regex backref crashes).
+    for src, dst in sorted(glossary, key=lambda pair: len(pair[0]), reverse=True):
         if not _en_contains_term(en, src):
             continue
         pat = _term_pattern(src)
         if pat.search(updated):
-            updated = pat.sub(dst, updated)
+            updated = pat.sub(lambda _m, r=dst: r, updated)
 
     if not apply_nmt_aliases:
         return updated
 
-    # 2) EN-gated NMT mistranslation alias repair (fixes dead glossary in Google NMT).
+    # 2) EN-gated NMT mistranslation alias repair (longest-first so "tokenizer" -> "分词器"
+    #    repairs "令牌器"/"标记器" BEFORE "token" replaces "令牌"/"标记" -> "词元"!).
     effective_targets: dict[str, str] = {
         "token": glossary_map.get("token", "词元"),
         "tokenizer": glossary_map.get("tokenizer", "分词器"),
@@ -772,7 +784,7 @@ def apply_glossary_postprocess(
     if "gradient" in glossary_map or _ML_GRADIENT_CTX_RE.search(en):
         effective_targets["gradient"] = glossary_map.get("gradient", "梯度")
 
-    for key, target in effective_targets.items():
+    for key, target in sorted(effective_targets.items(), key=lambda kv: len(kv[0]), reverse=True):
         if not _en_contains_term(en, key):
             continue
         aliases = _NMT_GLOSSARY_ALIASES.get(key, ())
@@ -780,9 +792,9 @@ def apply_glossary_postprocess(
             if bad_zh == target or bad_zh not in updated:
                 continue
             if key == "attention":
-                updated = re.sub(r"注意力(?!机制)", target, updated)
+                updated = re.sub(r"注意力(?!机制)", lambda _m, r=target: r, updated)
             elif key == "embedding":
-                updated = re.sub(r"(?<!词)嵌入(?!式|到|在|中)", target, updated)
+                updated = re.sub(r"(?<!词)嵌入(?!式|到|在|中)", lambda _m, r=target: r, updated)
             else:
                 updated = updated.replace(bad_zh, target)
 
@@ -842,7 +854,9 @@ def _protect_terms_for_nmt(
 def _restore_protected_terms(zh: str, restores: list[tuple[str, str]]) -> str:
     updated = zh
     for token, target in restores:
-        updated = re.sub(re.escape(token), target, updated, flags=re.IGNORECASE)
+        m = re.fullmatch(r"ZXQTERM(\d+)ZXQ", token)
+        pat = rf"ZXQTERM\s*{m.group(1)}\s*ZXQ" if m else re.escape(token)
+        updated = re.sub(pat, lambda _m, t=target: t, updated, flags=re.IGNORECASE)
     return updated
 
 
@@ -1018,17 +1032,24 @@ def _sanitize_llm_output(text: str) -> str:
     if not cleaned:
         return ""
 
-    # 1) Strip <think>...</think> blocks AND any unclosed <think>... tail (Qwen3 / DeepSeek-R1)
+    # 1) Strip <think>...</think>, unopened ...</think> tails (prefilled CoT templates),
+    #    and any unclosed <think>... tail (Qwen3 / DeepSeek-R1 / Gemma <thought>)
     cleaned = _THINK_BLOCK_RE.sub("", cleaned)
+    cleaned = _THINK_UNOPENED_RE.sub("", cleaned)
     cleaned = _THINK_UNCLOSED_RE.sub("", cleaned).strip()
 
-    # 2) Strip markdown code fences
+    # 2) Strip markdown code fences (multi-line AND single-line ```译文```)
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         if len(lines) >= 3 and lines[-1].strip().startswith("```"):
             cleaned = "\n".join(lines[1:-1]).strip()
         elif len(lines) >= 2:
             cleaned = "\n".join(lines[1:]).rstrip("`").strip()
+        else:
+            inner = cleaned[3:]
+            if inner.endswith("```"):
+                inner = inner[:-3]
+            cleaned = inner.strip()
 
     # 3) Unwrap accidental <translation> / <zh> tags if model echoed them
     cleaned = re.sub(
@@ -1121,6 +1142,10 @@ def _is_qwen_mt_model(model: str) -> bool:
 def _is_thinking_model(model: str) -> bool:
     low = (model or "").lower()
     return any(tok in low for tok in ("qwen3", "deepseek-r1", "qwq"))
+
+
+class _CircuitOpenError(RuntimeError):
+    """Raised when a provider circuit breaker is open (must NEVER extend cooldown)."""
 
 
 class SubtitleTranslator:
@@ -1470,7 +1495,7 @@ class SubtitleTranslator:
             elif effective_mode in ("openai", "ollama"):
                 cb_key = self._provider_cb_key(effective_mode, cfg)
                 if not bypass_circuit_breaker and self._cb_is_open(cb_key):
-                    raise RuntimeError(f"翻译引擎熔断冷却中（{effective_mode}）")
+                    raise _CircuitOpenError(f"翻译引擎熔断冷却中（{effective_mode}）")
                 if effective_mode == "openai":
                     raw_llm = self._translate_openai(en, cfg, glossary_pairs, active_ctx)
                     provider_used = "openai"
@@ -1486,7 +1511,7 @@ class SubtitleTranslator:
         except Exception as exc:
             safe_err = self._redact_secret(str(exc), cfg.api_key)
             primary_err = safe_err
-            if effective_mode in ("openai", "ollama"):
+            if effective_mode in ("openai", "ollama") and not isinstance(exc, _CircuitOpenError):
                 self._cb_record_failure(self._provider_cb_key(effective_mode, cfg))
             self._set_last_error(safe_err)
             logger.warning("Translation (%s) failed: %s", effective_mode, safe_err)
@@ -1618,7 +1643,7 @@ class SubtitleTranslator:
 
         try:
             if self._cb_is_open(cb_key):
-                raise RuntimeError(f"翻译引擎熔断冷却中（{mode}）")
+                raise _CircuitOpenError(f"翻译引擎熔断冷却中（{mode}）")
             if mode == "openai":
                 raw_llm = self._translate_openai(
                     cleaned_en,
@@ -1656,7 +1681,8 @@ class SubtitleTranslator:
             )
         except Exception as exc:
             safe_err = self._redact_secret(str(exc), cfg.api_key)
-            self._cb_record_failure(cb_key)
+            if not isinstance(exc, _CircuitOpenError):
+                self._cb_record_failure(cb_key)
             self._set_last_error(safe_err)
             logger.warning("Context refinement (%s) failed: %s", mode, safe_err)
 

@@ -80,6 +80,14 @@ class PreviewRegistry:
             html_path = entry[0]
             return html_path if html_path.is_file() else None
 
+    def find_token_for_html(self, html_path: Path) -> str | None:
+        resolved = html_path.resolve()
+        with self._lock:
+            for tok, (stored_html, _stored_media) in reversed(self._entries.items()):
+                if stored_html == resolved and stored_html.is_file():
+                    return tok
+        return None
+
     def get_media(self, token: str) -> Path | None:
         with self._lock:
             entry = self._entries.get(token)
@@ -142,21 +150,33 @@ class RecentAtlasStore:
             self._save_locked()
 
     def list_items(self, registry: PreviewRegistry) -> list[dict[str, Any]]:
-        """Return existing recent atlases, refreshing preview tokens if server restarted."""
-        with self._lock:
-            snapshot = list(self._items)
+        """Return existing recent atlases, refreshing preview tokens once if server restarted."""
         result: list[dict[str, Any]] = []
-        for item in snapshot:
-            html_str = str(item.get("html_path") or "")
-            html_path = Path(html_str)
-            if not html_str or not html_path.is_file():
-                continue
-            preview_url = str(item.get("preview_url") or "")
-            tok = preview_url.removeprefix("/api/atlas/preview/").strip("/")
-            if not tok or registry.get_html(tok) is None:
-                new_tok = registry.register(html_path, _find_archived_media(html_path))
-                preview_url = f"/api/atlas/preview/{new_tok}"
-            result.append({**item, "preview_url": preview_url})
+        with self._lock:
+            for idx, item in enumerate(self._items):
+                html_str = str(item.get("html_path") or "")
+                html_path = Path(html_str)
+                if not html_str or not html_path.is_file():
+                    continue
+                preview_url = str(item.get("preview_url") or "")
+                media_url = item.get("media_url")
+                tok = preview_url.removeprefix("/api/atlas/preview/").strip("/")
+                if not tok or registry.get_html(tok) is None:
+                    existing_tok = registry.find_token_for_html(html_path)
+                    if existing_tok is not None:
+                        new_tok = existing_tok
+                        has_media = registry.get_media(existing_tok) is not None
+                    else:
+                        archived_media = _find_archived_media(html_path)
+                        new_tok = registry.register(html_path, archived_media)
+                        has_media = archived_media is not None
+                    preview_url = f"/api/atlas/preview/{new_tok}"
+                    media_url = f"/api/atlas/media/{new_tok}" if has_media else None
+                    updated_item = {**item, "preview_url": preview_url, "media_url": media_url}
+                    self._items[idx] = updated_item
+                    result.append(dict(updated_item))
+                else:
+                    result.append({**item, "preview_url": preview_url, "media_url": media_url})
         return result
 
 
@@ -375,13 +395,17 @@ def _auto_detect_sibling_subtitles(media_path: Path) -> list[Path]:
     return list(dict.fromkeys([*exact, *variants]))
 
 
-def _assert_no_secret_leak(file_path: Path, secret: str) -> None:
+def _assert_no_secret_leak(
+    file_path: Path, secret: str, *, cleanup_paths: tuple[Path, ...] = ()
+) -> None:
     key = secret.strip()
     if len(key) < 6 or not file_path.is_file():
         return
     content = file_path.read_text(encoding="utf-8", errors="ignore")
     if key in content:
         file_path.unlink(missing_ok=True)
+        for extra in cleanup_paths:
+            extra.unlink(missing_ok=True)
         raise RuntimeError("安全校验失败：检测到敏感 API Key，已中止导出。")
 
 
@@ -488,6 +512,7 @@ def export_live_session_to_atlas(
     vtt_path = html_path.with_suffix(".vtt")
     validate_safe_output_path(vtt_path, label="Subtitle output path")
     write_bilingual_vtt(usable, vtt_path)
+    _assert_no_secret_leak(vtt_path, secret_to_guard)
 
     valid_media = media_path if media_path is not None and media_path.is_file() else None
     starred_segs = [s for s in usable if s.starred]
@@ -527,7 +552,7 @@ def export_live_session_to_atlas(
         )
         doc = run_build_pipeline(opts)
 
-    _assert_no_secret_leak(html_path, secret_to_guard)
+    _assert_no_secret_leak(html_path, secret_to_guard, cleanup_paths=(vtt_path,))
 
     token = registry.register(html_path, valid_media)
     result = {

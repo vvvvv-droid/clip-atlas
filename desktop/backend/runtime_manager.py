@@ -13,6 +13,7 @@ import http.client
 import json
 import logging
 import os
+import stat
 import threading
 import urllib.parse
 import urllib.request
@@ -93,6 +94,10 @@ def _is_safe_zip_member(filename: str) -> bool:
         return False
     parts = PurePosixPath(norm).parts
     return ".." not in parts
+
+
+def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    return stat.S_ISLNK(info.external_attr >> 16)
 
 
 class _SafeHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -223,6 +228,8 @@ class CudaRuntimeManager:
             for info in zf.infolist():
                 if not _is_safe_zip_member(info.filename):
                     raise RuntimeError(f"压缩包包含不安全路径条目：{info.filename}")
+                if _is_zip_symlink(info):
+                    raise RuntimeError(f"压缩包包含不安全符号链接条目：{info.filename}")
                 members[Path(info.filename).name.lower()] = info
             missing = [orig for low, orig in wanted.items() if low not in members]
             if missing:
@@ -269,7 +276,9 @@ class CudaRuntimeManager:
         tmp_wheel: Path | None = None
         try:
             self.runtime_dir.mkdir(parents=True, exist_ok=True)
-            if local_wheel_path is not None and local_wheel_path.is_file():
+            if local_wheel_path is not None:
+                if not local_wheel_path.is_file():
+                    raise FileNotFoundError(f"找不到指定的本地 CUDA 加速包：{local_wheel_path}")
                 self._publish_progress(
                     stage="extracting",
                     percent=78,
@@ -396,6 +405,10 @@ class CudaRuntimeManager:
         """Trigger background (or synchronous for tests) installation of cuBLAS 12 DLLs."""
         if wheel_url and wheel_url.strip():
             _validate_https_download_url(wheel_url)
+        if local_wheel_path and local_wheel_path.strip():
+            local_candidate = Path(local_wheel_path.strip())
+            if not local_candidate.is_file():
+                raise FileNotFoundError(f"找不到指定的本地 CUDA 加速包：{local_candidate}")
 
         rt = inspect_cuda_runtime_status(data_dir=self.data_dir)
         if rt["cuda_runtime_installed"] and not wheel_url and not local_wheel_path:
