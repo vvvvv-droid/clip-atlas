@@ -23,9 +23,8 @@ ATLAS_NOTES_RE = re.compile(
     r'<script\s+id="atlas-user-notes"\s+type="application/json">(.*?)</script>',
     re.DOTALL,
 )
-SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
-JSON_SCRIPT_TYPE_RE = re.compile(r"""\btype\s*=\s*["']application/json["']""", re.IGNORECASE)
 MAX_INLINE_JS_SCRIPTS = 5
+ALLOWED_JSON_SCRIPT_IDS = frozenset({"atlas-data", "atlas-user-notes"})
 FORBIDDEN_ATTRS = frozenset({"srcdoc", "ping"})
 ACTIVE_URI_ATTRS = frozenset(
     {
@@ -42,15 +41,15 @@ ACTIVE_URI_ATTRS = frozenset(
     }
 )
 EXTERNAL_SRC_TAGS = frozenset(
-    {"script", "iframe", "img", "audio", "video", "source", "embed", "track"}
+    {"script", "iframe", "img", "audio", "video", "source", "embed", "track", "input"}
 )
-EXTERNAL_HREF_TAGS = frozenset({"link", "base"})
+EXTERNAL_HREF_TAGS = frozenset({"link", "base", "use", "image", "feimage", "script"})
 EXTERNAL_ALWAYS_ATTRS = frozenset(
-    {"action", "data", "formaction", "poster", "background", "manifest"}
+    {"action", "data", "formaction", "poster", "background", "manifest", "xlink:href"}
 )
 ACTIVE_URI_SCHEME_RE = re.compile(
     r"^(?:javascript|vbscript):|"
-    r"^data:(?:text/html|text/javascript|application/javascript|image/svg\+xml)",
+    r"^data:(?!image/(?:webp|png|jpeg|gif);base64,)",
     re.IGNORECASE,
 )
 EXTERNAL_URL_RE = re.compile(r"^(?:https?:)?//", re.IGNORECASE)
@@ -148,7 +147,11 @@ def _validate_srcset(value: str) -> None:
     safe_val = WEBP_DATA_URI_RE.sub("data:image/webp;base64;BLOB", value)
     for entry in safe_val.split(","):
         candidate = SRCSET_DESCRIPTOR_RE.sub("", entry.strip())
-        normalized = URI_CONTROL_RE.sub("", candidate).lower()
+        normalized = (
+            URI_CONTROL_RE.sub("", candidate)
+            .lower()
+            .replace("data:image/webp;base64;blob", "data:image/webp;base64,blob")
+        )
         if not normalized:
             continue
         if ACTIVE_URI_SCHEME_RE.match(normalized):
@@ -158,26 +161,57 @@ def _validate_srcset(value: str) -> None:
 
 
 class _MarkupSafetyParser(HTMLParser):
-    """Validate real HTML tags/attributes while strictly matching script/style stack."""
+    """Validate real HTML tags/attributes and strictly audit every <script> block."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.open_blocks: list[str] = []
+        self._script_is_json = False
+        self._script_chunks: list[str] = []
+        self.js_blocks = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in {"script", "style"}:
             self.open_blocks.append(tag)
+        if tag == "script":
+            self._enter_script(attrs)
         if tag == "meta" and any(
             n == "http-equiv" and v is not None and v.strip().lower() == "refresh" for n, v in attrs
         ):
             raise AuditError("External dependency forbidden in single-file HTML: Meta refresh")
         self._validate_attrs(tag, attrs)
 
+    def _enter_script(self, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {n.lower(): (v or "").strip() for n, v in attrs}
+        self._script_is_json = (
+            attr_map.get("type", "").lower() == "application/json"
+            and "src" not in attr_map
+            and attr_map.get("id", "") in ALLOWED_JSON_SCRIPT_IDS
+        )
+        self._script_chunks = []
+
+    def handle_data(self, data: str) -> None:
+        if self.open_blocks and self.open_blocks[-1] == "script":
+            self._script_chunks.append(data)
+
     def handle_endtag(self, tag: str) -> None:
         if tag in {"script", "style"}:
             if not self.open_blocks or self.open_blocks[-1] != tag:
                 raise AuditError(f"Unmatched closing </{tag}> tag detected.")
             self.open_blocks.pop()
+            if tag == "script":
+                self._finish_script()
+
+    def _finish_script(self) -> None:
+        if self._script_is_json:
+            self._script_is_json = False
+            self._script_chunks = []
+            return
+        body = "".join(self._script_chunks)
+        self._script_chunks = []
+        self.js_blocks += 1
+        if self.js_blocks > MAX_INLINE_JS_SCRIPTS or not body.lstrip().startswith('"use strict";'):
+            raise AuditError("Unauthorized or non-strict inline <script> block detected.")
 
     def _validate_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         for name, value in attrs:
@@ -207,14 +241,6 @@ def _check_markup_xss(html_text: str) -> None:
     parser.close()
     if parser.open_blocks:
         raise AuditError("Unclosed <script>/<style> block detected.")
-    js_blocks = 0
-    for script_match in SCRIPT_TAG_RE.finditer(html_text):
-        attrs, body = script_match.group(1), script_match.group(2)
-        if JSON_SCRIPT_TYPE_RE.search(attrs):
-            continue
-        js_blocks += 1
-        if js_blocks > MAX_INLINE_JS_SCRIPTS or not body.lstrip().startswith('"use strict";'):
-            raise AuditError("Unauthorized or non-strict inline <script> block detected.")
 
 
 def _check_chapters_quality(doc: AtlasDocument) -> None:

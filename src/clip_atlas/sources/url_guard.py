@@ -12,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 MAX_CONTROL_CODEPOINT = 0x20
+DEL_CODEPOINT = 0x7F
+MAX_C1_CONTROL_CODEPOINT = 0x9F
 NUMERIC_HOST_RE = re.compile(r"^(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*$")
 BLOCKED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
     ipaddress.IPv6Network("64:ff9b::/96"),
@@ -76,6 +78,13 @@ def _is_private_host(host: str) -> bool:
     return not _is_public_ip(addr)
 
 
+def _has_unsafe_url_char(candidate: str) -> bool:
+    return "\\" in candidate or any(
+        ord(ch) <= MAX_CONTROL_CODEPOINT or DEL_CODEPOINT <= ord(ch) <= MAX_C1_CONTROL_CODEPOINT
+        for ch in candidate
+    )
+
+
 def validate_http_url(url: str) -> str:
     """Return the stripped URL if it is a public http(s) URL, else raise InputError.
 
@@ -87,8 +96,10 @@ def validate_http_url(url: str) -> str:
     does today. This stops the straightforward feed/redirect SSRF.
     """
     candidate = url.strip()
-    if any(ord(ch) <= MAX_CONTROL_CODEPOINT for ch in candidate):
-        raise InputError(f"URL contains whitespace or control characters: {candidate!r}")
+    if _has_unsafe_url_char(candidate):
+        raise InputError(
+            f"URL contains whitespace, backslash, or control characters: {candidate!r}"
+        )
     try:
         parts = urlsplit(candidate)
         host = parts.hostname or ""
@@ -96,6 +107,8 @@ def validate_http_url(url: str) -> str:
         raise InputError(f"Malformed URL: {candidate!r} ({exc})") from exc
     if parts.scheme.lower() not in ALLOWED_URL_SCHEMES:
         raise InputError(f"Only http:// and https:// URLs are allowed, got: {candidate!r}")
+    if "@" in parts.netloc:
+        raise InputError(f"URL userinfo is forbidden: {candidate!r}")
     if _is_private_host(host):
         raise InputError(f"URL host is empty, local, or private: {candidate!r}")
     return candidate

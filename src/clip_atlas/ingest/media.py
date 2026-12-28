@@ -266,7 +266,7 @@ def ingest_bundle(bundle: MediaBundle, ffprobe_bin: str = "ffprobe") -> ParsedMe
         updated = bundle.model_copy(
             update={
                 "source_kind": kind,
-                "duration_ms": probe.duration_ms,
+                "duration_ms": probe.duration_ms or bundle.duration_ms,
                 "fps": probe.fps,
                 "embedded_chapters": merged_chapters,
             }

@@ -14,6 +14,7 @@ from clip_atlas.schema import Chapter
 PHASH_DUPLICATE_DISTANCE = 6
 MIN_SCENE_GAP_MS = 1800
 LONG_CHAPTER_MS = 20_000
+LONG_CHAPTER_LEAD_IN_MS = 4000
 MIDPOINT_CHAPTER_MS = 30_000
 SHOWINFO_PTS_RE = re.compile(r"\[Parsed_showinfo[^\]]*\][^\n]*?\bpts_time:(-?[0-9]+(?:\.[0-9]+)?)")
 PTS_TIME_RE = re.compile(r"pts_time:(-?[0-9]+(?:\.[0-9]+)?)")
@@ -92,7 +93,7 @@ def _chapter_anchor_timestamps(ch: Chapter) -> list[tuple[int, int]]:
     span = max(0, ch.end_ms - ch.start_ms)
     if span < LONG_CHAPTER_MS:
         return [(ch.start_ms, ch.id)]
-    anchors = [(ch.start_ms + min(4000, span // 4), ch.id)]
+    anchors = [(ch.start_ms + LONG_CHAPTER_LEAD_IN_MS, ch.id)]
     if span >= MIDPOINT_CHAPTER_MS:
         anchors.append((ch.start_ms + span // 2, ch.id))
     return anchors
