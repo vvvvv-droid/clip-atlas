@@ -19,6 +19,8 @@ WINDOWS_RESERVED_NAMES = frozenset(
 )
 FORBIDDEN_FILENAME_CHARS = frozenset('/\\:*?"<>|')
 MIN_PRINTABLE_ORD = 0x20
+DEL_CODEPOINT = 0x7F
+MAX_C1_CONTROL_CODEPOINT = 0x9F
 ALLOWED_CLI_SCHEMES = frozenset({"http", "https"})
 URI_SCHEME_RE = re.compile(
     r"^(?:([a-zA-Z][a-zA-Z0-9+.-]+)://|(file|javascript|vbscript|data):)",
@@ -37,7 +39,12 @@ def is_safe_filename_token(raw: str) -> bool:
     token = raw.strip()
     if not token or token in {".", ".."} or token.endswith("."):
         return False
-    if any(ord(ch) < MIN_PRINTABLE_ORD or ch in FORBIDDEN_FILENAME_CHARS for ch in token):
+    if any(
+        ord(ch) < MIN_PRINTABLE_ORD
+        or DEL_CODEPOINT <= ord(ch) <= MAX_C1_CONTROL_CODEPOINT
+        or ch in FORBIDDEN_FILENAME_CHARS
+        for ch in token
+    ):
         return False
     return not is_windows_reserved_name(token)
 
@@ -77,7 +84,7 @@ def validate_safe_work_dir(path: Path) -> Path:
 
 def reject_unsupported_uri_scheme(raw: str) -> None:
     """Reject non-http(s) URI schemes (e.g. file://, ftp://) with a clear InputError."""
-    match = URI_SCHEME_RE.match(raw)
+    match = URI_SCHEME_RE.match(raw.strip())
     if match is None:
         return
     scheme = (match.group(1) or match.group(2) or "").lower()
