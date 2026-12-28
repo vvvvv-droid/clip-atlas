@@ -8,11 +8,11 @@
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Minimal Google Material 3 Top App Bar -->
-    <header class="top-bar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
+  <div class="app-shell m3-scaffold">
+    <!-- Authentic Google Material 3 Navigation Rail (80px on Medium/Expanded; Bottom Bar on Compact <620px) -->
+    <aside class="m3-nav-rail" aria-label="主导航">
+      <div class="rail-top">
+        <div class="brand-mark" aria-hidden="true" title="ClipAtlas Studio">
           <svg viewBox="0 0 64 64" width="34" height="34">
             <defs>
               <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
@@ -31,18 +31,30 @@
             <rect x="43" y="46.5" width="8" height="4.2" rx="2.1" fill="#A8C7FA"/>
           </svg>
         </div>
-        <span class="brand-title">ClipAtlas</span>
-        <span class="perf-pill" id="hw-badge" title="当前推理设备、延迟与内存占用" data-testid="perf-pill">
-          <span class="perf-dot" id="perf-dot" aria-hidden="true"></span>
-          <span id="hw-badge-text">Studio</span>
-        </span>
+
+        <!-- M3 Primary-Container FAB (56x56, 16px corner radius) -->
+        <button
+          id="rail-fab-btn"
+          class="m3-fab"
+          type="button"
+          title="快速开始 / 停止实时翻译 (Alt+Shift+T)"
+          aria-label="快速开始或停止实时翻译"
+          data-testid="rail-fab-btn"
+        >
+          <svg id="rail-fab-icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M8 5.14v14l11-7-11-7z"/>
+          </svg>
+          <svg id="rail-fab-icon-stop" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+          </svg>
+        </button>
       </div>
 
-      <!-- 2 Centered Material 3 Segmented Tabs -->
-      <nav class="segmented-tabs" role="tablist" aria-label="主要功能">
+      <!-- M3 Navigation Destinations with 56x32px Pill Active Indicator -->
+      <nav class="m3-rail-nav" role="tablist" aria-label="主要功能">
         <button
           id="tab-btn-live"
-          class="seg-tab is-active"
+          class="m3-rail-item is-active"
           type="button"
           role="tab"
           aria-selected="true"
@@ -50,14 +62,17 @@
           data-tab="live"
           data-testid="tab-live"
         >
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/>
-          </svg>
-          <span>实时翻译</span>
+          <span class="rail-indicator">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/>
+            </svg>
+          </span>
+          <span class="rail-label">实时翻译</span>
         </button>
+
         <button
           id="tab-btn-atlas"
-          class="seg-tab"
+          class="m3-rail-item"
           type="button"
           role="tab"
           aria-selected="false"
@@ -65,15 +80,32 @@
           data-tab="atlas"
           data-testid="tab-atlas"
         >
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM9 4h2v5l-1-.75L9 9V4zm9 16H6V4h1v9l3-2.25L13 13V4h5v16z"/>
-          </svg>
-          <span>目录书制作</span>
+          <span class="rail-indicator">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM9 4h2v5l-1-.75L9 9V4zm9 16H6V4h1v9l3-2.25L13 13V4h5v16z"/>
+            </svg>
+          </span>
+          <span class="rail-label">目录书</span>
+        </button>
+
+        <button
+          id="settings-open-btn"
+          class="m3-rail-item m3-rail-utility-item"
+          type="button"
+          title="设置"
+          aria-label="打开设置"
+          data-testid="settings-open"
+        >
+          <span class="rail-indicator">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.37 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.57 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
+            </svg>
+          </span>
+          <span class="rail-label">设置</span>
         </button>
       </nav>
 
-      <!-- Quiet Right Icon Buttons -->
-      <div class="top-actions">
+      <div class="rail-bottom">
         <button
           id="theme-toggle-btn"
           class="icon-btn"
@@ -89,38 +121,60 @@
             <path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0V3a1 1 0 0 1 1-1zm0 17a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1zM4.22 5.64a1 1 0 0 1 1.41 0l1.42 1.41a1 1 0 1 1-1.42 1.42L4.22 7.05a1 1 0 0 1 0-1.41zm12.73 12.73a1 1 0 0 1 1.41 0l1.42 1.41a1 1 0 0 1-1.42 1.42l-1.41-1.42a1 1 0 0 1 0-1.41zM2 12a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2H3a1 1 0 0 1-1-1zm17 0a1 1 0 0 1 1-1h2a1 1 0 1 1 0 2h-2a1 1 0 0 1-1-1zM5.64 19.78a1 1 0 0 1 0-1.41l1.41-1.42a1 1 0 0 1 1.42 1.42l-1.42 1.41a1 1 0 0 1-1.41 0zM18.36 7.05a1 1 0 0 1 0-1.41l1.41-1.42a1 1 0 1 1 1.42 1.42l-1.42 1.41a1 1 0 0 1-1.41 0z"/>
           </svg>
         </button>
-        <button
-          id="settings-open-btn"
-          class="icon-btn"
-          type="button"
-          title="设置"
-          aria-label="打开设置"
-          data-testid="settings-open"
-        >
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.37 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.57 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
-          </svg>
-        </button>
       </div>
-    </header>
+    </aside>
 
-    <!-- Main Workspace -->
-    <main class="main-content">
-      <!-- ==================== TAB 1: 实时翻译 ==================== -->
-      <section
-        id="panel-live"
-        class="tab-panel"
-        role="tabpanel"
-        aria-labelledby="tab-btn-live"
-        data-testid="panel-live"
-      >
-        <!-- Hero Control Card -->
-        <div class="md-card hero-card">
+    <!-- Main M3 Workspace Stage -->
+    <div class="m3-workspace-stage">
+      <!-- Compact M3 Top App Bar (54px) -->
+      <header class="top-bar m3-top-bar">
+        <div class="brand">
+          <span class="brand-title">ClipAtlas</span>
+          <span class="dest-divider" aria-hidden="true">/</span>
+          <span class="dest-subtitle" id="top-dest-title">实时双语同传</span>
+        </div>
+
+        <div class="top-actions">
+          <span class="perf-pill" id="hw-badge" title="当前推理设备、延迟与内存占用" data-testid="perf-pill">
+            <span class="perf-dot" id="perf-dot" aria-hidden="true"></span>
+            <span id="hw-badge-text">Studio</span>
+          </span>
+        </div>
+      </header>
+
+      <!-- Main Workspace -->
+      <main class="main-content">
+        <!-- ==================== TAB 1: 实时翻译 (M3 Canonical Supporting Pane) ==================== -->
+        <section
+          id="panel-live"
+          class="tab-panel m3-supporting-layout"
+          role="tabpanel"
+          aria-labelledby="tab-btn-live"
+          data-testid="panel-live"
+        >
+        <!-- Trailing Supporting Pane (344px on Expanded per M3 Supporting Pane Spec; Right column via CSS order: 2) -->
+        <aside class="md-card hero-card m3-supporting-pane" aria-label="同传控制台与快捷配置" data-testid="live-supporting-pane">
+          <div class="supporting-pane-head">
+            <h3 class="supporting-pane-title">同传控制台</h3>
+            <!-- Live Status Chip + Google-Meet-style 5-bar Audio Equalizer -->
+            <div class="status-chip is-ready" id="live-status-chip" role="status" aria-live="polite" data-testid="live-status">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span class="eq-meter" id="live-meter" aria-hidden="true" data-testid="live-meter">
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+                <span class="eq-bar"></span>
+              </span>
+              <span id="live-status-text">就绪 · 监听系统音频</span>
+            </div>
+          </div>
+
           <div class="hero-actions-row">
             <div class="hero-cta-group">
               <button
                 id="live-toggle-btn"
-                class="btn btn-hero btn-primary"
+                class="btn btn-hero btn-primary btn-block"
                 type="button"
                 title="开始或停止实时翻译 (Alt+Shift+T)"
                 data-testid="live-toggle-btn"
@@ -134,39 +188,41 @@
                 <span id="live-toggle-label">开始实时翻译</span>
               </button>
 
-              <button
-                id="overlay-toggle-btn"
-                class="btn btn-tonal"
-                type="button"
-                title="显示或隐藏悬浮字幕窗 (Alt+Shift+S)"
-                data-testid="overlay-toggle-btn"
-              >
-                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 14H5V6h14v12zm-8-2h6v-3h-6v3z"/>
-                </svg>
-                <span>悬浮字幕窗</span>
-              </button>
+              <div class="supporting-btn-pair">
+                <button
+                  id="overlay-toggle-btn"
+                  class="btn btn-tonal"
+                  type="button"
+                  title="显示或隐藏悬浮字幕窗 (Alt+Shift+S)"
+                  data-testid="overlay-toggle-btn"
+                >
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M19 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 14H5V6h14v12zm-8-2h6v-3h-6v3z"/>
+                  </svg>
+                  <span>悬浮字幕窗</span>
+                </button>
 
-              <button
-                id="overlay-lock-btn"
-                class="btn btn-outlined btn-lock"
-                type="button"
-                aria-pressed="false"
-                title="切换悬浮字幕鼠标穿透锁定 (Alt+Shift+L)"
-                data-testid="overlay-lock-btn"
-              >
-                <svg id="lock-icon-open" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M18 8h-1V6c0-2.76-2.24-5-5-5a4.992 4.992 0 0 0-4.9 4h2.08A3 3 0 0 1 15 6v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm0 12H6V10h12v10zm-6-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
-                </svg>
-                <svg id="lock-icon-closed" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 1 1 6 0v2H9V6zm3 11a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/>
-                </svg>
-                <span id="overlay-lock-label">穿透锁</span>
-              </button>
+                <button
+                  id="overlay-lock-btn"
+                  class="btn btn-outlined btn-lock"
+                  type="button"
+                  aria-pressed="false"
+                  title="切换悬浮字幕鼠标穿透锁定 (Alt+Shift+L)"
+                  data-testid="overlay-lock-btn"
+                >
+                  <svg id="lock-icon-open" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M18 8h-1V6c0-2.76-2.24-5-5-5a4.992 4.992 0 0 0-4.9 4h2.08A3 3 0 0 1 15 6v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm0 12H6V10h12v10zm-6-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
+                  </svg>
+                  <svg id="lock-icon-closed" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zM9 6a3 3 0 1 1 6 0v2H9V6zm3 11a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/>
+                  </svg>
+                  <span id="overlay-lock-label">穿透锁</span>
+                </button>
+              </div>
 
               <button
                 id="demo-live-btn"
-                class="btn btn-outlined"
+                class="btn btn-outlined btn-block"
                 type="button"
                 title="一键运行真实英文原声语音识别与实时中文字幕演示"
                 data-testid="demo-live-btn"
@@ -176,19 +232,6 @@
                 </svg>
                 <span id="demo-live-label">真实演示 (3B1B)</span>
               </button>
-            </div>
-
-            <!-- Live Status Chip + Google-Meet-style 5-bar Audio Equalizer -->
-            <div class="status-chip is-ready" id="live-status-chip" role="status" aria-live="polite" data-testid="live-status">
-              <span class="status-dot" aria-hidden="true"></span>
-              <span class="eq-meter" id="live-meter" aria-hidden="true" data-testid="live-meter">
-                <span class="eq-bar"></span>
-                <span class="eq-bar"></span>
-                <span class="eq-bar"></span>
-                <span class="eq-bar"></span>
-                <span class="eq-bar"></span>
-              </span>
-              <span id="live-status-text">就绪 · 监听系统音频</span>
             </div>
           </div>
 
@@ -210,14 +253,15 @@
 
           <div class="hero-divider" aria-hidden="true"></div>
 
-          <!-- Single Clean Config Row -->
-          <div class="config-row">
+          <!-- Supporting Pane Quick Config Stack -->
+          <div class="supporting-section-label">快速配置</div>
+          <div class="config-row config-stack">
             <div class="inline-field">
               <label class="inline-field-label" for="device-select">
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
                 </svg>
-                <span>音频来源</span>
+                <span>音频</span>
               </label>
               <select id="device-select" class="md-select" aria-label="音频来源" data-testid="device-select">
                 <option value="">系统声音 (边看视频边翻)</option>
@@ -240,7 +284,7 @@
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.92 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.987 7.987 0 0 1 5.08 16zm2.95-8H5.08a7.987 7.987 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.03 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z"/>
                 </svg>
-                <span>翻译引擎</span>
+                <span>引擎</span>
               </label>
               <select id="translator-select" class="md-select" aria-label="翻译引擎" data-testid="translator-select">
                 <option value="free">免配置增强直译 (推荐)</option>
@@ -255,7 +299,7 @@
                 <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                   <path d="M12 2l2.4 5.2L20 9.6l-5.6 2.4L12 17.2 9.6 12 4 9.6l5.6-2.4L12 2zm7 12l1.2 2.8L23 18l-2.8 1.2L19 22l-1.2-2.8L15 18l2.8-1.2L19 14z"/>
                 </svg>
-                <span>字幕风格</span>
+                <span>风格</span>
               </label>
               <select id="style-select" class="md-select" aria-label="字幕翻译风格" data-testid="style-select">
                 <option value="colloquial">口语字幕</option>
@@ -265,10 +309,33 @@
               </select>
             </div>
           </div>
-        </div>
 
-        <!-- Live Bilingual Stream Card -->
-        <div class="md-card stream-card">
+          <div class="supporting-shortcuts">
+            <div class="supporting-shortcut-row">
+              <span>开始 / 停止同传</span>
+              <kbd class="inline-kbd">Alt+Shift+T</kbd>
+            </div>
+            <div class="supporting-shortcut-row">
+              <span>显隐 / 穿透悬浮窗</span>
+              <kbd class="inline-kbd">Alt+Shift+S / L</kbd>
+            </div>
+          </div>
+
+          <button
+            id="supporting-open-settings-btn"
+            class="btn btn-tonal btn-sm btn-block"
+            type="button"
+            data-testid="supporting-open-settings-btn"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+              <path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/>
+            </svg>
+            <span>更多引擎预设与本地 AI 设置</span>
+          </button>
+        </aside>
+
+        <!-- Focus Pane (~70%): Live Bilingual Stream Card -->
+        <div class="md-card stream-card m3-focus-pane">
           <div class="stream-header">
             <div class="stream-header-left">
               <h2 class="stream-title">实时双语字幕</h2>
@@ -427,15 +494,15 @@
         </div>
       </section>
 
-      <!-- ==================== TAB 2: 目录书制作 ==================== -->
+      <!-- ==================== TAB 2: 目录书制作 (M3 Canonical List-Detail) ==================== -->
       <section
         id="panel-atlas"
-        class="tab-panel atlas-panel hidden"
+        class="tab-panel atlas-panel m3-list-detail-layout hidden"
         role="tabpanel"
         aria-labelledby="tab-btn-atlas"
         data-testid="panel-atlas"
       >
-        <div class="md-card atlas-card">
+        <div class="md-card atlas-card m3-detail-pane">
           <div class="atlas-heading">
             <h2>一键生成交互式视频目录书</h2>
             <p>拖放本地视频与字幕文件，或粘贴 YouTube / B站 / 播客 RSS 链接，生成可全文检索的单文件 HTML 目录书。</p>
@@ -569,8 +636,40 @@
             </div>
           </div>
         </div>
+
+        <!-- M3 List-Detail Secondary Pane: Recent Generated Atlases -->
+        <aside class="md-card atlas-recent-pane m3-list-pane" aria-label="最近生成的目录书" data-testid="atlas-recent-pane">
+          <div class="recent-pane-head">
+            <div>
+              <h3 class="supporting-pane-title">最近目录书</h3>
+              <p class="recent-pane-sub">点击即可应用内预览或浏览器打开</p>
+            </div>
+            <button
+              id="refresh-recent-btn"
+              class="icon-btn icon-btn-sm"
+              type="button"
+              title="刷新最近目录书"
+              aria-label="刷新最近目录书"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M17.65 6.35A7.958 7.958 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="atlas-recent-list" id="atlas-recent-list" data-testid="atlas-recent-list">
+            <div class="recent-empty-state" id="atlas-recent-empty">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true">
+                <path d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM9 4h2v5l-1-.75L9 9V4zm9 16H6V4h1v9l3-2.25L13 13V4h5v16z"/>
+              </svg>
+              <p>还没有生成记录</p>
+              <span>生成的单文件离线 HTML 目录书会自动归档在这里，手机与电脑通用。</span>
+            </div>
+          </div>
+        </aside>
       </section>
     </main>
+    </div>
   </div>
 
   <!-- ==================== Settings Slide-Over Drawer ==================== -->

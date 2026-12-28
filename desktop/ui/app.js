@@ -301,6 +301,11 @@
     tabBtnAtlas: document.getElementById("tab-btn-atlas"),
     panelLive: document.getElementById("panel-live"),
     panelAtlas: document.getElementById("panel-atlas"),
+    topDestTitle: document.getElementById("top-dest-title"),
+    railFabBtn: document.getElementById("rail-fab-btn"),
+    railFabPlay: document.getElementById("rail-fab-icon-play"),
+    railFabStop: document.getElementById("rail-fab-icon-stop"),
+    supportingOpenSettingsBtn: document.getElementById("supporting-open-settings-btn"),
     themeToggleBtn: document.getElementById("theme-toggle-btn"),
     iconMoon: document.getElementById("icon-moon"),
     iconSun: document.getElementById("icon-sun"),
@@ -377,6 +382,9 @@
     atlasPreviewBtn: document.getElementById("atlas-preview-btn"),
     atlasBrowserBtn: document.getElementById("atlas-browser-btn"),
     atlasFolderBtn: document.getElementById("atlas-folder-btn"),
+    atlasRecentList: document.getElementById("atlas-recent-list"),
+    atlasRecentEmpty: document.getElementById("atlas-recent-empty"),
+    refreshRecentBtn: document.getElementById("refresh-recent-btn"),
 
     // Settings Drawer
     drawerBackdrop: document.getElementById("drawer-backdrop"),
@@ -855,6 +863,13 @@
     dom.tabBtnAtlas.classList.toggle("is-active", !isLive);
     dom.tabBtnAtlas.setAttribute("aria-selected", String(!isLive));
     dom.panelAtlas.classList.toggle("hidden", isLive);
+
+    if (dom.topDestTitle) {
+      dom.topDestTitle.textContent = isLive ? "实时双语同传" : "交互式目录书";
+    }
+    if (!isLive) {
+      loadRecentAtlases();
+    }
   }
 
   // ---------- Audio Equalizer Meter & Silence Hint ----------
@@ -940,6 +955,11 @@
     dom.liveIconPlay.classList.toggle("hidden", state.running);
     dom.liveIconStop.classList.toggle("hidden", !state.running);
     dom.liveToggleLabel.textContent = state.running ? "停止翻译" : "开始实时翻译";
+    if (dom.railFabBtn) {
+      dom.railFabBtn.classList.toggle("is-recording", state.running);
+      if (dom.railFabPlay) dom.railFabPlay.classList.toggle("hidden", state.running);
+      if (dom.railFabStop) dom.railFabStop.classList.toggle("hidden", !state.running);
+    }
     dom.demoLiveBtn.disabled = state.running;
 
     const isLoadingModel = state.stage === "loading_model" || state.stage === "downloading_model";
@@ -2545,6 +2565,7 @@
       window.requestAnimationFrame(function () {
         dom.liveFeed.scrollTop = dom.liveFeed.scrollHeight;
       });
+      loadRecentAtlases();
       showSnackbar("已保存为交互目录书");
     } catch (err) {
       showSnackbar("导出目录书失败: " + err.message);
@@ -2777,6 +2798,7 @@
         " · " + (res.html_path || "");
       dom.atlasResultCard.classList.remove("hidden");
       updateAtlasStepIndicator("done");
+      loadRecentAtlases();
       showSnackbar("交互目录书已生成");
     } catch (err) {
       updateAtlasStepIndicator("idle");
@@ -2785,6 +2807,77 @@
       dom.atlasProgress.classList.add("hidden");
       dom.atlasBuildBtn.disabled = false;
     }
+  }
+
+  // ---------- M3 List-Detail Recent Atlases Library ----------
+  async function loadRecentAtlases() {
+    if (!dom.atlasRecentList) return;
+    try {
+      const res = await apiFetch("/api/atlas/recent");
+      const items = (res && Array.isArray(res.items)) ? res.items : [];
+      renderRecentAtlases(items);
+    } catch (_err) {
+      // Quietly keep existing list or empty state
+    }
+  }
+
+  function renderRecentAtlases(items) {
+    if (!dom.atlasRecentList) return;
+    const oldCards = dom.atlasRecentList.querySelectorAll(".recent-item");
+    oldCards.forEach(function (node) { node.remove(); });
+    if (dom.atlasRecentEmpty) {
+      dom.atlasRecentEmpty.classList.toggle("hidden", items.length > 0);
+    }
+    items.forEach(function (item) {
+      const card = document.createElement("div");
+      card.className = "recent-item";
+      if (state.lastAtlasBuild && state.lastAtlasBuild.html_path === item.html_path) {
+        card.classList.add("is-selected");
+      }
+
+      const titleEl = document.createElement("div");
+      titleEl.className = "recent-item-title";
+      titleEl.textContent = item.title || "ClipAtlas 目录书";
+      titleEl.title = item.title || "";
+      card.appendChild(titleEl);
+
+      const metaEl = document.createElement("div");
+      metaEl.className = "recent-item-meta";
+      const kb = item.size_bytes ? Math.max(1, Math.round(item.size_bytes / 1024)) : 0;
+      metaEl.textContent =
+        String(item.cues || 0) + " 句 · " +
+        String(item.chapters || 0) + " 章" +
+        (kb ? " · " + kb + " KB" : "") +
+        (item.created_at ? " · " + item.created_at.slice(5, 16) : "");
+      card.appendChild(metaEl);
+
+      const actions = document.createElement("div");
+      actions.className = "recent-item-actions";
+
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "recent-chip-btn";
+      prevBtn.textContent = "预览";
+      prevBtn.addEventListener("click", function () { openInAppPreview(item); });
+      actions.appendChild(prevBtn);
+
+      const webBtn = document.createElement("button");
+      webBtn.type = "button";
+      webBtn.className = "recent-chip-btn";
+      webBtn.textContent = "浏览器";
+      webBtn.addEventListener("click", function () { openResultInBrowser(item); });
+      actions.appendChild(webBtn);
+
+      const dirBtn = document.createElement("button");
+      dirBtn.type = "button";
+      dirBtn.className = "recent-chip-btn";
+      dirBtn.textContent = "文件夹";
+      dirBtn.addEventListener("click", function () { openResultFolder(item); });
+      actions.appendChild(dirBtn);
+
+      card.appendChild(actions);
+      dom.atlasRecentList.appendChild(card);
+    });
   }
 
   // ---------- Preview & Native Desktop Open Helpers ----------
@@ -2939,6 +3032,18 @@
     });
 
     dom.settingsOpenBtn.addEventListener("click", openSettingsDrawer);
+    if (dom.supportingOpenSettingsBtn) {
+      dom.supportingOpenSettingsBtn.addEventListener("click", openSettingsDrawer);
+    }
+    if (dom.railFabBtn) {
+      dom.railFabBtn.addEventListener("click", function () {
+        if (state.activeTab !== "live") switchTab("live");
+        toggleLiveTranslation();
+      });
+    }
+    if (dom.refreshRecentBtn) {
+      dom.refreshRecentBtn.addEventListener("click", loadRecentAtlases);
+    }
     dom.settingsCloseBtn.addEventListener("click", closeSettingsDrawer);
     dom.settingsCancelBtn.addEventListener("click", closeSettingsDrawer);
     dom.drawerBackdrop.addEventListener("click", closeSettingsDrawer);
@@ -3305,6 +3410,7 @@
     loadSettings();
     loadModels();
     loadPresets();
+    loadRecentAtlases();
     loadHistory().finally(function () {
       connectSSE();
     });
